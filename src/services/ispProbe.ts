@@ -175,10 +175,44 @@ export async function lineSummaries(prisma: PrismaClient, now = new Date()) {
 // baseline three looks in a row while the queue is busy, the ISP line is
 // full: settle just under what's actually flowing, never below half the last
 // measured line or 15 Mbps.
-export type GuardState = { baselineMs: number | null; recentPings: number[]; highPingRun: number; lastLowerAt?: number };
+export type GuardState = {
+  baselineMs: number | null;
+  recentPings: number[];
+  highPingRun: number;
+  lastLowerAt?: number;
+  lastRaiseAt?: number;
+  // Raises the ISP undid (lowered again soon after): each one doubles the wait.
+  failedRaises?: number;
+};
 // After settling under a full ISP line, wait before raising again, so the
 // guard doesn't cycle raise -> ISP fills -> lower every couple of minutes.
+// Each test that fills the ISP is a ~90 s lag spike for everyone, so on a
+// capped night the wait doubles per failed test: 10, 20, 40, then 60 min.
 const GUARD_RAISE_HOLD_MS = 10 * 60 * 1000;
+const GUARD_RAISE_HOLD_MAX_MS = 60 * 60 * 1000;
+// A raise that lasts this long without being lowered is taken as real room.
+const GUARD_RAISE_STUCK_MS = 5 * 60 * 1000;
+
+export function guardRaiseHoldMs(state: GuardState) {
+  return Math.min(GUARD_RAISE_HOLD_MAX_MS, GUARD_RAISE_HOLD_MS * 2 ** (state.failedRaises ?? 0));
+}
+
+// Book-keeping after the guard sets a new limit (or not), kept apart from
+// guardDecision so the decision stays a pure function.
+export function recordGuardChange(state: GuardState, previous: number, next: number | null, now = Date.now()) {
+  if (next !== null && next > previous) {
+    state.lastRaiseAt = now;
+  } else if (next !== null && next < previous) {
+    const undidRaise = state.lastRaiseAt !== undefined && now - state.lastRaiseAt < GUARD_RAISE_STUCK_MS;
+    state.failedRaises = undidRaise ? (state.failedRaises ?? 0) + 1 : 0;
+    state.lastLowerAt = now;
+    state.lastRaiseAt = undefined;
+  } else if (state.lastRaiseAt !== undefined && now - state.lastRaiseAt >= GUARD_RAISE_STUCK_MS) {
+    // The last raise held: the ISP has room again, back to the short wait.
+    state.failedRaises = 0;
+    state.lastRaiseAt = undefined;
+  }
+}
 
 export function guardDecision(
   sample: FairShareSample,
@@ -191,7 +225,7 @@ export function guardDecision(
   const full = rateMbps >= limitMbps * 0.95 && queuedBytes > 0;
   const lineQuiet = pingMs <= state.baselineMs + 8;
   const lineBusy = pingMs >= state.baselineMs + 20;
-  const holdingAfterLower = state.lastLowerAt !== undefined && now - state.lastLowerAt < GUARD_RAISE_HOLD_MS;
+  const holdingAfterLower = state.lastLowerAt !== undefined && now - state.lastLowerAt < guardRaiseHoldMs(state);
   if (full && lineQuiet && limitMbps < bounds.maxMbps && !holdingAfterLower) {
     return { limit: Math.min(bounds.maxMbps, Math.max(limitMbps + 5, Math.round(limitMbps * 1.2))), reason: `queue full, line ping ${pingMs.toFixed(0)} ms (baseline ${state.baselineMs.toFixed(0)}): raise` };
   }
@@ -219,9 +253,13 @@ export async function runFairShareGuard(prisma: PrismaClient) {
     minMbps: Math.max(FAIR_SHARE_FLOOR_MBPS, Math.round((latest?.totalMbps ?? 0) * 0.5))
   };
   const decision = guardDecision(sample, guardState, bounds);
-  if (decision.limit === null || decision.limit === sample.limitMbps) return { sample, decision };
+  if (decision.limit === null || decision.limit === sample.limitMbps) {
+    recordGuardChange(guardState, sample.limitMbps, null);
+    return { sample, decision };
+  }
   const set = await setFairShareLimit(decision.limit);
-  if (set && decision.limit < sample.limitMbps) guardState.lastLowerAt = Date.now();
-  if (set) console.log(`Fair share guard: ${decision.reason}: ${sample.limitMbps}M -> ${set.next} (passing ${sample.rateMbps.toFixed(1)} Mbps)`);
+  recordGuardChange(guardState, sample.limitMbps, set ? decision.limit : null);
+  const wait = decision.limit < sample.limitMbps ? `; next raise in ${Math.round(guardRaiseHoldMs(guardState) / 60000)} min` : "";
+  if (set) console.log(`Fair share guard: ${decision.reason}: ${sample.limitMbps}M -> ${set.next} (passing ${sample.rateMbps.toFixed(1)} Mbps)${wait}`);
   return { sample, decision };
 }

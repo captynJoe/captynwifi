@@ -117,3 +117,24 @@ test("fair queue guard: after settling under a full line it waits 10 minutes bef
   assert.equal(guardDecision(full, { baselineMs: 2, recentPings: [], highPingRun: 0, lastLowerAt: now - 5 * 60 * 1000 }, { maxMbps: 100, minMbps: 15 }, now).limit, null);
   assert.equal(guardDecision(full, { baselineMs: 2, recentPings: [], highPingRun: 0, lastLowerAt: now - 11 * 60 * 1000 }, { maxMbps: 100, minMbps: 15 }, now).limit, 27);
 });
+
+test("fair queue guard: each raise the ISP undoes doubles the wait, up to an hour; a raise that holds resets it", async () => {
+  const { recordGuardChange, guardRaiseHoldMs } = await import("../src/services/ispProbe.js");
+  const min = 60 * 1000;
+  const state = { baselineMs: 2, recentPings: [], highPingRun: 0 } as Parameters<typeof recordGuardChange>[0];
+  let now = Date.parse("2026-11-28T16:00:00Z");
+  recordGuardChange(state, 25, 18, now);
+  assert.equal(guardRaiseHoldMs(state), 10 * min, "first settle: the usual 10 minutes");
+  for (const expected of [20, 40, 60, 60]) {
+    now += 11 * 60 * min;
+    recordGuardChange(state, 18, 23, now);
+    now += 90 * 1000;
+    recordGuardChange(state, 23, 18, now);
+    assert.equal(guardRaiseHoldMs(state), expected * min);
+  }
+  now += 61 * min;
+  recordGuardChange(state, 18, 23, now);
+  now += 6 * min;
+  recordGuardChange(state, 23, null, now);
+  assert.equal(guardRaiseHoldMs(state), 10 * min, "line recovered: back to 10 minutes");
+});
