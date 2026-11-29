@@ -155,6 +155,10 @@ const accessRecovery = requireElement<HTMLElement>("access-recovery");
 const accessExpires = requireElement<HTMLElement>("access-expires");
 const accessOutageNote = requireElement<HTMLElement>("access-outage-note");
 const accessConnectPrompt = requireElement<HTMLElement>("access-connect-prompt");
+// Always on the package screen while this page is the WiFi sign-in page:
+// whatever the automatic checks concluded, a customer with no internet must
+// never be left without a button.
+const accessTapConnect = requireElement<HTMLButtonElement>("access-tap-connect");
 const accessConnectMessage = requireElement<HTMLElement>("access-connect-message");
 const accessConnectNow = requireElement<HTMLButtonElement>("access-connect-now");
 const accessDevices = requireElement<HTMLElement>("access-devices");
@@ -934,17 +938,23 @@ function checkInternetReachable(timeoutMs: number): Promise<boolean> {
 async function deviceSignedInOnRouter(): Promise<boolean | null> {
   const mac = state.hotspot?.mac;
   if (!mac) return null;
+  // A hung request on a busy evening used to stall the whole check.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
   try {
     const response = await fetch(api("/hotspot/device-online"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ deviceMac: mac })
+      body: JSON.stringify({ deviceMac: mac, ip: state.hotspot?.ip || undefined }),
+      signal: controller.signal
     });
     if (!response.ok) return null;
     const signedIn = (await response.json())?.data?.signedIn;
     return typeof signedIn === "boolean" ? signedIn : null;
   } catch (_error) {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 async function isOnlineOnWifi(timeoutMs: number): Promise<boolean> {
@@ -957,7 +967,7 @@ async function isOnlineOnWifi(timeoutMs: number): Promise<boolean> {
 // customer staring at a connected screen with no internet.
 function verifyConnectedLater(username: string, password: string, statusEl, formEl) {
   if (!state.hotspot?.mac) return;
-  for (const delay of [5000, 15000]) {
+  for (const delay of [5000, 15000, 30000, 60000]) {
     setTimeout(async () => {
       if ((await deviceSignedInOnRouter()) !== false) return;
       setConnectState(statusEl, formEl, "failed", "This device isn't signed in yet. Tap to connect.");
@@ -1304,6 +1314,7 @@ function connectFreshGrantNow() {
   freshConnectInterval = null;
   accessConnectPrompt.classList.add("hidden");
   accessConnectNow.disabled = false;
+  if (tapConnectCredentials) accessTapConnect.classList.remove("hidden");
   noteAutoSignIn();
   setTimeout(() => {
     showManualConnectFallback(credentials.username, credentials.password, {
@@ -1320,6 +1331,7 @@ function holdFreshGrantConnection(username: string, password: string) {
   pendingFreshConnect = { username, password };
   accessConnectNow.disabled = false;
   accessConnectPrompt.classList.remove("hidden");
+  accessTapConnect.classList.add("hidden");
   let secondsLeft = FRESH_CONNECT_DELAY_SECONDS;
   const renderCountdown = () => {
     accessConnectMessage.textContent = `Copy your device code or add another device before connecting. Wi-Fi will connect automatically in ${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, "0")}.`;
@@ -2077,6 +2089,20 @@ async function loadConnectCode(entitlement: Entitlement) {
     renderDeviceList(entitlement);
   } catch (_error) {}
 }
+let tapConnectCredentials: { username: string; password: string } | null = null;
+function showTapToConnect(entitlement: Entitlement) {
+  tapConnectCredentials = state.hotspot?.login && entitlement.password ? { username: entitlement.username, password: entitlement.password } : null;
+  accessTapConnect.classList.toggle("hidden", !tapConnectCredentials || !accessConnectPrompt.classList.contains("hidden"));
+}
+accessTapConnect.addEventListener("click", () => {
+  if (!tapConnectCredentials) return;
+  accessTapConnect.disabled = true;
+  accessTapConnect.textContent = "Connecting...";
+  noteAutoSignIn();
+  autoCompleteHotspotLogin(tapConnectCredentials.username, tapConnectCredentials.password, { topLevel: true });
+  // Still here after a few seconds (the router page didn't open): let them try again.
+  setTimeout(() => { accessTapConnect.disabled = false; accessTapConnect.textContent = "No internet? Tap to connect"; }, 6000);
+});
 function showConnectedPanel(entitlement: Entitlement, { heading, skipAutoConnect, confirmedOnline, freshGrant, recoveryReference, hideCredentials }: ConnectedPanelOptions = {}) {
   if (workspaceEl) workspaceEl.classList.add("hidden");
   hideManualConnectFallback();
@@ -2108,6 +2134,7 @@ function showConnectedPanel(entitlement: Entitlement, { heading, skipAutoConnect
   startExpiryWatch(entitlement.expiresAt, entitlement.startsAt);
   saveRememberedAccess(entitlement);
   signOutDeviceBtn.classList.toggle("hidden", !currentDeviceMac());
+  showTapToConnect(entitlement);
   if (skipAutoConnect) {
     // No automatic sign-in this time (e.g. one was tried moments ago), but a
     // device on the sign-in page that isn't online must still have a way on:

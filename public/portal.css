@@ -237,6 +237,7 @@ button.credential:hover { border-color: var(--brand-blue); transform: none; box-
 .login-details summary { padding: 12px 14px; cursor: pointer; font-size: 13.5px; font-weight: 700; color: var(--text); }
 .credential-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 0 12px 12px; }
 .extend-period-btn { width: 100%; min-height: 46px; }
+.access-tap-connect { width: 100%; min-height: 44px; }
 
 /* ---------- Promo ---------- */
 .promo-panel { padding: 22px 18px; display: grid; gap: 12px; text-align: center; justify-items: center; max-width: 560px; width: 100%; justify-self: center; }

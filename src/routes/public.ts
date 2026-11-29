@@ -1365,7 +1365,8 @@ publicRouter.post("/hotspot/device-online", publicDeviceOnlineLimit, async (req,
   try {
     const mac = normalizeDeviceMac(typeof req.body?.deviceMac === "string" ? req.body.deviceMac : null);
     if (!mac) return res.status(400).json({ error: "Device MAC required" });
-    return res.json({ data: { signedIn: await isHotspotDeviceSignedIn(mac) } });
+    const ip = typeof req.body?.ip === "string" && /^\d{1,3}(\.\d{1,3}){3}$/.test(req.body.ip.trim()) ? req.body.ip.trim() : undefined;
+    return res.json({ data: { signedIn: await isHotspotDeviceSignedIn(mac, ip) } });
   } catch (error) {
     return next(error);
   }

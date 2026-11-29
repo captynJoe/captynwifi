@@ -498,7 +498,7 @@ export async function signInHotspotDevice(input: { username: string; password: s
     await client.login();
     const lease = sentencesToRows(await client.command([
       "/ip/dhcp-server/lease/print",
-      "=.proplist=host-name,class-id,client-id",
+      "=.proplist=address,host-name,class-id,client-id",
       `?mac-address=${mac}`
     ]))[0];
     const identity: HotspotDeviceIdentity = {
@@ -506,13 +506,23 @@ export async function signInHotspotDevice(input: { username: string; password: s
       dhcpClassId: lease?.["class-id"] || null,
       dhcpClientId: lease?.["client-id"] || null
     };
-    const host = sentencesToRows(await client.command([
+    const host = signInHostRow(sentencesToRows(await client.command([
       "/ip/hotspot/host/print",
       "=.proplist=address,authorized,bypassed",
       `?mac-address=${mac}`
-    ]))[0];
+    ])), lease?.address);
     if (!host?.address) return { signedIn: false, alreadyOnline: false, identity, skippedReason: "Device is not on the hotspot" };
     if (host.authorized === "true" || host.bypassed === "true") return { signedIn: false, alreadyOnline: true, identity };
+
+    // A session left on a ghost address (mobile data, a VPN) holds this
+    // device's slot while carrying none of its WiFi traffic: end it, so the
+    // package can sign in on the real address.
+    const ghosts = sentencesToRows(await client.command([
+      "/ip/hotspot/active/print", "=.proplist=.id,address", `?mac-address=${mac}`
+    ])).filter((row) => row.address !== host.address && row[".id"]);
+    for (const ghost of ghosts) {
+      await client.command(["/ip/hotspot/active/remove", `=.id=${ghost[".id"]}`]).catch(() => {});
+    }
 
     try {
       await client.command([
@@ -611,6 +621,21 @@ export function waitingHostRows(hosts: HostRow[], leases: Map<string, HostRow>):
     const lease = leases.get(mac);
     return Boolean(lease?.address) && lease!.address === row.address;
   });
+}
+
+// Pure: is one of this MAC's active sessions on the device's real address?
+// The DHCP lease is the authority; the address the router put in the portal
+// link is the next best; with neither, any session for the MAC counts.
+export function signedInOnDeviceAddress(activeRows: HostRow[], leaseAddress?: string, portalIp?: string): boolean {
+  const address = leaseAddress || portalIp?.trim();
+  if (!address) return activeRows.length > 0;
+  return activeRows.some((row) => row.address === address);
+}
+
+// Pure: the host entry to sign in -- the one on the device's DHCP lease
+// address (never a ghost on another network's address), else the first.
+export function signInHostRow(hosts: HostRow[], leaseAddress?: string): HostRow | undefined {
+  return (leaseAddress ? hosts.find((row) => row.address === leaseAddress) : undefined) ?? hosts[0];
 }
 
 // Pure: one entry per MAC for the device collector -- the signed-in one, else
@@ -754,16 +779,20 @@ export async function isCurrentHotspotHost(deviceMac: string, deviceIp: string):
 // answer to "is it online on CAPTYN WiFi": a phone that also has mobile
 // data reaches the internet without being signed in. null = router didn't
 // answer.
-export async function isHotspotDeviceSignedIn(deviceMac: string): Promise<boolean | null> {
+//
+// Only a session on the device's own WiFi address counts: a session on a ghost
+// address (see waitingHostRows) has the right MAC but carries none of the
+// phone's traffic, and used to read as "You're connected" with no internet.
+export async function isHotspotDeviceSignedIn(deviceMac: string, portalIp?: string): Promise<boolean | null> {
   if (missingRouterConfig()) return null;
+  const mac = deviceMac.toUpperCase();
   const client = new RouterOsApiClient();
   try {
     await client.connect();
     await client.login();
-    const rows = sentencesToRows(await client.command([
-      "/ip/hotspot/active/print", "=.proplist=mac-address", `?mac-address=${deviceMac.toUpperCase()}`
-    ]));
-    return rows.some((row) => row["mac-address"]?.toUpperCase() === deviceMac.toUpperCase());
+    const active = sentencesToRows(await client.command(["/ip/hotspot/active/print", "=.proplist=mac-address,address", `?mac-address=${mac}`]));
+    const lease = sentencesToRows(await client.command(["/ip/dhcp-server/lease/print", "=.proplist=address", `?mac-address=${mac}`]));
+    return signedInOnDeviceAddress(active.filter((row) => row["mac-address"]?.toUpperCase() === mac), lease[0]?.address, portalIp);
   } catch {
     return null;
   } finally {
