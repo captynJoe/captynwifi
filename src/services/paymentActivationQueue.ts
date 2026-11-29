@@ -10,32 +10,34 @@ export async function enqueuePaymentActivation(tx: Prisma.TransactionClient, pay
 
 type ClaimedJob = { id: string; paymentIntentId: string; attempts: number };
 
+// Two plain statements, no interactive transaction: the claim is already
+// atomic on its own (FOR UPDATE SKIP LOCKED inside one UPDATE), and an
+// interactive transaction must start within 2s, which failed passes with P2028
+// whenever a build on this host starved the worker of CPU.
 export async function claimPaymentActivationJobs(limit = 10): Promise<ClaimedJob[]> {
-  return prisma.$transaction(async (tx) => {
-    // Recover jobs whose worker died after claiming them.
-    await tx.wifiPaymentActivationJob.updateMany({
-      where: { status: "processing", lockedAt: { lt: new Date(Date.now() - 5 * 60_000) } },
-      data: { status: "queued", lockedAt: null, nextAttemptAt: new Date() }
-    });
-    return tx.$queryRaw<ClaimedJob[]>(Prisma.sql`
-      WITH candidates AS (
-        SELECT id
-        FROM "WifiPaymentActivationJob"
-        WHERE status = 'queued'::"WifiPaymentActivationJobStatus"
-          AND "nextAttemptAt" <= NOW()
-        ORDER BY "nextAttemptAt", "createdAt"
-        LIMIT ${limit}
-        FOR UPDATE SKIP LOCKED
-      )
-      UPDATE "WifiPaymentActivationJob" AS job
-      SET status = 'processing'::"WifiPaymentActivationJobStatus",
-          "lockedAt" = NOW(), "lastAttemptAt" = NOW(),
-          attempts = job.attempts + 1, "updatedAt" = NOW()
-      FROM candidates
-      WHERE job.id = candidates.id
-      RETURNING job.id, job."paymentIntentId", job.attempts
-    `);
+  // Recover jobs whose worker died after claiming them.
+  await prisma.wifiPaymentActivationJob.updateMany({
+    where: { status: "processing", lockedAt: { lt: new Date(Date.now() - 5 * 60_000) } },
+    data: { status: "queued", lockedAt: null, nextAttemptAt: new Date() }
   });
+  return prisma.$queryRaw<ClaimedJob[]>(Prisma.sql`
+    WITH candidates AS (
+      SELECT id
+      FROM "WifiPaymentActivationJob"
+      WHERE status = 'queued'::"WifiPaymentActivationJobStatus"
+        AND "nextAttemptAt" <= NOW()
+      ORDER BY "nextAttemptAt", "createdAt"
+      LIMIT ${limit}
+      FOR UPDATE SKIP LOCKED
+    )
+    UPDATE "WifiPaymentActivationJob" AS job
+    SET status = 'processing'::"WifiPaymentActivationJobStatus",
+        "lockedAt" = NOW(), "lastAttemptAt" = NOW(),
+        attempts = job.attempts + 1, "updatedAt" = NOW()
+    FROM candidates
+    WHERE job.id = candidates.id
+    RETURNING job.id, job."paymentIntentId", job.attempts
+  `);
 }
 
 export async function completePaymentActivationJob(id: string) {
