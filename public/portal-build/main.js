@@ -37,6 +37,10 @@ const accessRecovery = requireElement("access-recovery");
 const accessExpires = requireElement("access-expires");
 const accessOutageNote = requireElement("access-outage-note");
 const accessConnectPrompt = requireElement("access-connect-prompt");
+// Always on the package screen while this page is the WiFi sign-in page:
+// whatever the automatic checks concluded, a customer with no internet must
+// never be left without a button.
+const accessTapConnect = requireElement("access-tap-connect");
 const accessConnectMessage = requireElement("access-connect-message");
 const accessConnectNow = requireElement("access-connect-now");
 const accessDevices = requireElement("access-devices");
@@ -876,11 +880,15 @@ async function deviceSignedInOnRouter() {
     const mac = state.hotspot?.mac;
     if (!mac)
         return null;
+    // A hung request on a busy evening used to stall the whole check.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
     try {
         const response = await fetch(api("/hotspot/device-online"), {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ deviceMac: mac })
+            body: JSON.stringify({ deviceMac: mac, ip: state.hotspot?.ip || undefined }),
+            signal: controller.signal
         });
         if (!response.ok)
             return null;
@@ -889,6 +897,9 @@ async function deviceSignedInOnRouter() {
     }
     catch (_error) {
         return null;
+    }
+    finally {
+        clearTimeout(timer);
     }
 }
 async function isOnlineOnWifi(timeoutMs) {
@@ -903,7 +914,7 @@ async function isOnlineOnWifi(timeoutMs) {
 function verifyConnectedLater(username, password, statusEl, formEl) {
     if (!state.hotspot?.mac)
         return;
-    for (const delay of [5000, 15000]) {
+    for (const delay of [5000, 15000, 30000, 60000]) {
         setTimeout(async () => {
             if ((await deviceSignedInOnRouter()) !== false)
                 return;
@@ -1277,6 +1288,8 @@ function connectFreshGrantNow() {
     freshConnectInterval = null;
     accessConnectPrompt.classList.add("hidden");
     accessConnectNow.disabled = false;
+    if (tapConnectCredentials)
+        accessTapConnect.classList.remove("hidden");
     noteAutoSignIn();
     setTimeout(() => {
         showManualConnectFallback(credentials.username, credentials.password, {
@@ -1293,6 +1306,7 @@ function holdFreshGrantConnection(username, password) {
     pendingFreshConnect = { username, password };
     accessConnectNow.disabled = false;
     accessConnectPrompt.classList.remove("hidden");
+    accessTapConnect.classList.add("hidden");
     let secondsLeft = FRESH_CONNECT_DELAY_SECONDS;
     const renderCountdown = () => {
         accessConnectMessage.textContent = `Copy your device code or add another device before connecting. Wi-Fi will connect automatically in ${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, "0")}.`;
@@ -2097,6 +2111,21 @@ async function loadConnectCode(entitlement) {
     }
     catch (_error) { }
 }
+let tapConnectCredentials = null;
+function showTapToConnect(entitlement) {
+    tapConnectCredentials = state.hotspot?.login && entitlement.password ? { username: entitlement.username, password: entitlement.password } : null;
+    accessTapConnect.classList.toggle("hidden", !tapConnectCredentials || !accessConnectPrompt.classList.contains("hidden"));
+}
+accessTapConnect.addEventListener("click", () => {
+    if (!tapConnectCredentials)
+        return;
+    accessTapConnect.disabled = true;
+    accessTapConnect.textContent = "Connecting...";
+    noteAutoSignIn();
+    autoCompleteHotspotLogin(tapConnectCredentials.username, tapConnectCredentials.password, { topLevel: true });
+    // Still here after a few seconds (the router page didn't open): let them try again.
+    setTimeout(() => { accessTapConnect.disabled = false; accessTapConnect.textContent = "No internet? Tap to connect"; }, 6000);
+});
 function showConnectedPanel(entitlement, { heading, skipAutoConnect, confirmedOnline, freshGrant, recoveryReference, hideCredentials } = {}) {
     if (workspaceEl)
         workspaceEl.classList.add("hidden");
@@ -2133,6 +2162,7 @@ function showConnectedPanel(entitlement, { heading, skipAutoConnect, confirmedOn
     startExpiryWatch(entitlement.expiresAt, entitlement.startsAt);
     saveRememberedAccess(entitlement);
     signOutDeviceBtn.classList.toggle("hidden", !currentDeviceMac());
+    showTapToConnect(entitlement);
     if (skipAutoConnect) {
         // No automatic sign-in this time (e.g. one was tried moments ago), but a
         // device on the sign-in page that isn't online must still have a way on:
@@ -2610,6 +2640,16 @@ async function redeemHousingLinkCode(code) {
         catch (_error) { }
         const reward = payload.data.linkReward;
         const house = payload.data.houseNumber;
+        // A tenants-only promo is running: claim it now that this device is
+        // linked. The linking reward (if any) stays in the notifications for later.
+        const livePromo = await fetch(api("/promo")).then((r) => (r.ok ? r.json() : null)).then((p) => p?.data).catch(() => null);
+        if (livePromo?.active && livePromo.tenantsOnly) {
+            clearError();
+            setConnectState(voucherLoginStatus, voucherLoginForm, "connected", `House ${house} linked.${reward?.status === "granted" ? ` Your ${reward.hours} free hours are saved for later.` : ""}`);
+            const granted = await claimTenantsOnlyPromo(livePromo);
+            if (granted)
+                return;
+        }
         if (reward?.status === "granted" && reward.creditId) {
             setConnectState(voucherLoginStatus, voucherLoginForm, "connecting", `House ${house} linked. Starting your ${reward.hours} hours of free WiFi...`);
             await activateCredit(reward.creditId);
@@ -2906,7 +2946,7 @@ async function claimTenantsOnlyPromo(promo, { move = false } = {}) {
             }
             // No confirmed phone links this device to a house yet.
             if (payload.code === "no_phone" && payload.error) {
-                showError(payload.error, { action: { label: "Confirm my number", run: () => { window.location.href = `${basePath}/devices.html${window.location.search}`; } } });
+                showError(payload.error, { action: { label: "Enter a code", run: openDeviceCodeForm } });
                 return false;
             }
             if (["rent_overdue", "utilities_overdue", "housing_unavailable"].includes(payload.code) && payload.error) {
