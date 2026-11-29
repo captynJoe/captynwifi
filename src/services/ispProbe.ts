@@ -30,13 +30,22 @@ export function decideFairShareLimit(previousMbps: number | null, candidateMbps:
 const PROBE_URL = "https://speed.cloudflare.com/__down?bytes=10000000";
 const RETENTION_DAYS = 180;
 
-// Due every 30 minutes, day and night, so the fair-share limit follows the
-// line within half an hour of it changing (e.g. back to ~70 Mbps after the
-// evening cap lifts). A 10 MB test each time.
+// Due every 30 minutes by day, every 15 from 18:00 to 01:00 EAT. The ping
+// guard catches the evening cap starting within ~90 s; the probe is what sees
+// it lift (00:00-00:30 on 27 and 28 Nov 2026), so it looks twice as often
+// around then. ~10 MB a test, ~10 GB a month.
+export const ISP_PROBE_EVENING_START_MIN = 18 * 60;
+export const ISP_PROBE_EVENING_END_MIN = 1 * 60;
+
+export function ispProbeEveryMinutes(minutesEat: number) {
+  return minutesEat >= ISP_PROBE_EVENING_START_MIN || minutesEat < ISP_PROBE_EVENING_END_MIN ? 15 : 30;
+}
+
 export function ispProbeDue(now: Date, last: Date | null) {
   const eat = new Date(now.getTime() + 3 * 3600 * 1000);
   const minutes = eat.getUTCHours() * 60 + eat.getUTCMinutes();
-  const slot = Math.floor(minutes / 30) * 30;
+  const every = ispProbeEveryMinutes(minutes);
+  const slot = Math.floor(minutes / every) * every;
   const slotStart = now.getTime() - (minutes - slot) * 60 * 1000 - eat.getUTCSeconds() * 1000 - eat.getUTCMilliseconds();
   return !last || last.getTime() < slotStart;
 }

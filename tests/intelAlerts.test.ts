@@ -25,11 +25,16 @@ test("ISP cap alert needs three slow evening readings against the 3 am baseline"
   assert.equal(ispCapAlert([baseline, ...slow.map((p) => ({ ...p, totalMbps: 40 }))], now), null);
 });
 
-test("probe runs every 30 minutes, day and night, once per slot", () => {
-  assert.equal(ispProbeDue(eat("2026-11-25", "00:31"), eat("2026-11-25", "00:02")), true, "after midnight, when the cap lifts");
-  assert.equal(ispProbeDue(eat("2026-11-25", "00:50"), eat("2026-11-25", "00:31")), false);
+test("probe runs every 30 minutes by day, every 15 from 18:00 to 01:00, once per slot", () => {
+  assert.equal(ispProbeDue(eat("2026-11-25", "00:16"), eat("2026-11-25", "00:02")), true, "after midnight, when the cap lifts");
+  assert.equal(ispProbeDue(eat("2026-11-25", "00:25"), eat("2026-11-25", "00:16")), false, "once per 15-minute slot");
+  assert.equal(ispProbeDue(eat("2026-11-25", "00:50"), eat("2026-11-25", "00:31")), true);
+  assert.equal(ispProbeDue(eat("2026-11-25", "01:20"), eat("2026-11-25", "01:01")), false, "from 01:00, back to 30 minutes");
   assert.equal(ispProbeDue(eat("2026-11-25", "10:05"), eat("2026-11-25", "09:31")), true);
   assert.equal(ispProbeDue(eat("2026-11-25", "10:20"), eat("2026-11-25", "10:05")), false);
+  assert.equal(ispProbeDue(eat("2026-11-25", "17:50"), eat("2026-11-25", "17:31")), false, "17:30-18:00 is one day slot");
+  assert.equal(ispProbeDue(eat("2026-11-25", "18:01"), eat("2026-11-25", "17:31")), true);
+  assert.equal(ispProbeDue(eat("2026-11-25", "18:16"), eat("2026-11-25", "18:01")), true, "evening: every 15");
 });
 
 test("fair-share ceiling is 90% of the measured line, within sane bounds", async () => {
@@ -51,8 +56,8 @@ test("the limit rises at once but only falls after two low tests in a row", asyn
 
 test("an evening slot runs once, and the first probe runs straight away", () => {
   assert.equal(ispProbeDue(eat("2026-11-24", "19:00"), null), true);
-  assert.equal(ispProbeDue(eat("2026-11-24", "19:20"), eat("2026-11-24", "19:01")), false);
-  assert.equal(ispProbeDue(eat("2026-11-24", "19:31"), eat("2026-11-24", "19:01")), true);
+  assert.equal(ispProbeDue(eat("2026-11-24", "19:10"), eat("2026-11-24", "19:01")), false);
+  assert.equal(ispProbeDue(eat("2026-11-24", "19:16"), eat("2026-11-24", "19:01")), true);
 });
 
 test("10 MB in 4 seconds is 20 Mbps", () => {

@@ -43,7 +43,7 @@ ISP2 ──ether3──┤  L009             ├── failover: a dead line's c
   its own (keepalive every 25 s).
 - **"More generous when there's plenty"**, driven by measurement, not a
   fixed number:
-  1. The ISP probe tests each line hourly by day, every 30 min in the
+  1. The ISP probe tests each line every 30 min by day, every 15 min in the
      evening. Total capacity = ISP1 + ISP2 as measured.
   2. The fair queue's limit follows that total (90%), so the full combined
      speed is used by day and shared fairly when it's tight.

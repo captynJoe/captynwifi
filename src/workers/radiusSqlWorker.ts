@@ -347,8 +347,8 @@ async function main() {
     pruneDeviceHistory(prisma).catch((error) => console.error("Device history prune error:", error));
   }, 24 * 3600 * 1000);
 
-  // Evening ISP probe (see ispProbe.ts): checked every minute, runs on its
-  // half-hour slots only.
+  // ISP probe (see ispProbe.ts): checked every minute, runs once per slot
+  // (30 min by day, 15 min from 18:00 to 01:00).
   let probing = false;
   setInterval(() => {
     if (probing) return;
