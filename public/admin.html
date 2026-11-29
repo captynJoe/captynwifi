@@ -7,7 +7,7 @@
     <script src="theme.js?v=2026080402"></script>
     <link rel="icon" href="captyn-mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="theme.css?v=2026103102" />
-    <link rel="stylesheet" href="admin.css?v=2026112801" />
+    <link rel="stylesheet" href="admin.css?v=2026112901" />
   </head>
   <body>
     <header class="topbar">
@@ -439,20 +439,7 @@
         </section>
 
         <section class="page-grid hidden" data-page-panel="promo">
-          <article class="surface span-12">
-            <div class="panel-head"><h2>Weekly Free-Time Rewards</h2><span id="loyalty-status"></span></div>
-            <form id="loyalty-form" class="setup-body loyalty-form">
-              <div class="loyalty-settings">
-                <label class="check-field" for="loyalty-enabled"><input id="loyalty-enabled" type="checkbox" /><span>On</span></label>
-                <label class="field" for="loyalty-claim-days"><span>Claim within (days)</span><input id="loyalty-claim-days" type="number" min="1" max="60" required /></label>
-                <label class="field" for="loyalty-min-days"><span>Min paid days</span><input id="loyalty-min-days" type="number" min="1" max="31" required /></label>
-              </div>
-              <div class="table-wrap"><table class="tier-table"><thead><tr><th>Tier</th><th>Up to rank</th><th>Free hours</th><th></th></tr></thead><tbody id="loyalty-tiers"></tbody></table></div>
-              <div class="loyalty-actions"><button id="loyalty-add-tier" class="secondary" type="button">Add tier</button><button id="loyalty-save" type="submit">Save</button></div>
-            </form>
-            <div id="loyalty-round" class="loyalty-round"></div>
-          </article>
-          <article class="surface span-12">
+          <article class="surface span-12 planner">
             <div class="panel-head"><h2>Giveaway</h2><span id="promo-status-pill" class="pill muted">Off</span></div>
             <div id="promo-live" class="giveaway-live hidden">
               <p id="promo-summary" class="giveaway-summary"></p>
@@ -461,18 +448,49 @@
                 <button id="promo-end-btn" class="secondary hidden" type="button">End now</button>
               </div>
             </div>
-            <form id="promo-form" class="setup-body giveaway-form">
-              <label class="field wide" for="promo-heading"><span>Heading</span><input id="promo-heading" name="heading" type="text" maxlength="120" placeholder="Thank you for choosing CAPTYN" /></label>
-              <label class="field wide" for="promo-message"><span>Message</span><input id="promo-message" name="message" type="text" maxlength="500" placeholder="Free surfing till midday, enjoy!" /></label>
-              <label class="field" for="promo-starts-at"><span>Starts (blank = now)</span><input id="promo-starts-at" name="startsAt" type="datetime-local" /></label>
-              <label class="field" for="promo-ends-at"><span>Ends</span><input id="promo-ends-at" name="endsAt" type="datetime-local" required /></label>
-              <label class="field" for="promo-rate-limit"><span>Speed (up/down)</span><input id="promo-rate-limit" name="rateLimit" type="text" placeholder="3M/5M" /></label>
-              <label class="field" for="promo-device-limit"><span>Devices</span><input id="promo-device-limit" name="deviceLimit" type="number" min="1" max="10" value="1" /></label>
-              <label class="check-field wide" for="promo-tenants-only"><input id="promo-tenants-only" name="tenantsOnly" type="checkbox" /><span>Village Inn tenants with nothing overdue only</span></label>
-              <label class="check-field wide" for="promo-pause-existing"><input id="promo-pause-existing" name="pauseExisting" type="checkbox" checked /><span>Pause paid packages while it runs</span></label>
-              <div class="giveaway-actions wide"><span id="promo-form-status" class="inline-status"></span><button id="promo-submit" type="submit">Start giveaway</button></div>
+            <form id="promo-form" class="planner-body">
+              <div class="planner-row"><span class="planner-label">Who</span>
+                <div class="seg" id="plan-audience"><button type="button" data-audience="everyone" class="active">Everyone</button><button type="button" data-audience="tenants">Village Inn tenants<em id="plan-tenant-count"></em></button></div>
+              </div>
+              <div class="planner-row"><span class="planner-label">Length</span>
+                <div class="seg" id="plan-length"><button type="button" data-hours="2">2h</button><button type="button" data-hours="6">6h</button><button type="button" data-hours="24" class="active">24h</button><button type="button" data-hours="48">2 days</button></div>
+              </div>
+              <div class="planner-row"><span class="planner-label">Starts</span>
+                <div class="seg" id="plan-start"><button type="button" data-start="best" class="active">Best · <span id="plan-best-label">…</span></button><button type="button" data-start="now">Now</button><button type="button" data-start="custom">Pick</button></div>
+                <input id="promo-starts-at" type="datetime-local" class="plan-custom hidden" aria-label="Start time" />
+              </div>
+              <div id="plan-outlook" class="plan-outlook"></div>
+              <p id="plan-reason" class="plan-reason"></p>
+              <details class="plan-more">
+                <summary>Message and limits</summary>
+                <div class="plan-more-body">
+                  <label class="field" for="promo-heading"><span>Heading</span><input id="promo-heading" type="text" maxlength="120" /></label>
+                  <label class="field" for="promo-message"><span>Message</span><input id="promo-message" type="text" maxlength="500" /></label>
+                  <label class="field" for="promo-rate-limit"><span>Speed (up/down)</span><input id="promo-rate-limit" type="text" /></label>
+                  <label class="field" for="promo-device-limit"><span>Devices each</span><input id="promo-device-limit" type="number" min="1" max="10" value="1" /></label>
+                  <label class="check-field" for="promo-pause-existing"><input id="promo-pause-existing" type="checkbox" checked /><span>Pause paid packages while it runs</span></label>
+                </div>
+              </details>
+              <div class="giveaway-actions"><span id="promo-form-status" class="inline-status"></span><button id="promo-submit" type="submit">Start giveaway</button></div>
             </form>
             <div id="promo-history" class="giveaway-history"></div>
+          </article>
+          <article class="surface span-12">
+            <div class="panel-head"><h2>Weekly rewards</h2><span id="loyalty-status"></span></div>
+            <div id="loyalty-health" class="reward-health"></div>
+            <div id="loyalty-round" class="loyalty-round"></div>
+            <details class="plan-more loyalty-settings-fold">
+              <summary>Tiers and rules</summary>
+              <form id="loyalty-form" class="setup-body loyalty-form">
+              <div class="loyalty-settings">
+                <label class="check-field" for="loyalty-enabled"><input id="loyalty-enabled" type="checkbox" /><span>On</span></label>
+                <label class="field" for="loyalty-claim-days"><span>Claim within (days)</span><input id="loyalty-claim-days" type="number" min="1" max="60" required /></label>
+                <label class="field" for="loyalty-min-days"><span>Min paid days</span><input id="loyalty-min-days" type="number" min="1" max="31" required /></label>
+              </div>
+              <div class="table-wrap"><table class="tier-table"><thead><tr><th>Tier</th><th>Up to rank</th><th>Free hours</th><th></th></tr></thead><tbody id="loyalty-tiers"></tbody></table></div>
+              <div class="loyalty-actions"><button id="loyalty-add-tier" class="secondary" type="button">Add tier</button><button id="loyalty-save" type="submit">Save</button></div>
+            </form>
+            </details>
           </article>
         </section>
 
@@ -487,6 +505,6 @@
       </section>
     </main>
 
-    <script src="admin.js?v=2026112803" defer data-cfasync="false"></script>
+    <script src="admin.js?v=2026112901" defer data-cfasync="false"></script>
   </body>
 </html>

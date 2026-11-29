@@ -681,3 +681,53 @@ img.brand-mark { background: none; border-radius: 10px; object-fit: contain; }
 .setup-check.ok { color: var(--green, #1a7f4b); }
 .setup-check.bad { color: var(--red, #c0392b); border-color: var(--red, #c0392b); font-weight: 700; }
 .bad-text { color: var(--red, #c0392b); }
+
+/* Giveaway planner + weekly rewards health */
+.planner-body { display: grid; gap: 14px; padding: 16px 18px; }
+.planner-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.planner-label { width: 64px; color: var(--muted); font-size: 12.5px; font-weight: 800; }
+.seg { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-soft); }
+.seg button { width: auto; min-height: 34px; padding: 0 14px; border: 0; border-radius: 999px; background: transparent; color: var(--text); font-size: 13px; font-weight: 800; box-shadow: none; }
+.seg button.active { background: var(--brand-blue); color: #fff; }
+.seg button em { margin-left: 8px; font-style: normal; font-weight: 700; opacity: .8; }
+.seg button em:empty { display: none; }
+.plan-custom { width: auto; min-height: 38px; }
+.plan-outlook, .health-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.health-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.plan-tile { display: grid; gap: 3px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-md, 12px); background: var(--surface); }
+.plan-tile span { color: var(--muted); font-size: 12px; font-weight: 800; }
+.plan-tile strong { color: var(--text-strong); font-size: 20px; font-weight: 900; line-height: 1.2; }
+.plan-tile em { color: var(--muted); font-size: 12px; font-style: normal; line-height: 1.35; }
+.plan-tile em.trend-pill { width: fit-content; }
+.plan-tile.good strong { color: var(--green); }
+.plan-tile.bad strong { color: var(--red); }
+.plan-reason { margin: -4px 0 0; color: var(--text); font-size: 13px; font-weight: 700; }
+.plan-insight { margin: 0; padding: 12px 18px 0; color: var(--text-strong); font-size: 13.5px; font-weight: 700; }
+.plan-more { border-top: 1px solid var(--line); }
+.plan-more > summary { cursor: pointer; padding: 12px 0; color: var(--text-strong); font-size: 13.5px; font-weight: 800; }
+.plan-more-body { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; align-items: end; padding-bottom: 6px; }
+.plan-more-body .field, .plan-more-body input { min-width: 0; }
+.loyalty-settings-fold > summary { padding: 12px 18px; }
+.loyalty-settings-fold .loyalty-form { padding-top: 0; }
+.reward-health { display: grid; gap: 0; padding: 14px 18px 0; }
+.reward-health:empty { display: none; }
+.reward-health .plan-insight { padding: 10px 0 0; }
+.spark-bars { display: flex; align-items: end; gap: 4px; height: 34px; }
+.spark-bars i { flex: 1; min-width: 6px; border-radius: 3px 3px 0 0; background: var(--brand-blue); opacity: .75; }
+.lift-list { display: grid; padding: 8px 18px 14px; }
+.lift-row { display: grid; grid-template-columns: 130px 90px 90px minmax(120px, 1fr) 56px; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.lift-row:last-child { border-bottom: 0; }
+.lift-row > span:nth-child(-n+3) { color: var(--text); font-weight: 700; }
+.lift-bar { position: relative; height: 10px; border-radius: 999px; background: var(--surface-soft); }
+.lift-bar::after { content: ""; position: absolute; left: 50%; top: -3px; bottom: -3px; width: 1px; background: var(--line); }
+.lift-bar i { position: absolute; top: 0; bottom: 0; border-radius: 999px; }
+.lift-bar i.up, .lift-row b.up { background: var(--green); color: var(--green); }
+.lift-bar i.down, .lift-row b.down { background: var(--red); color: var(--red); }
+.lift-row b { background: none !important; text-align: right; font-weight: 900; }
+.lift-pending { grid-column: span 2; color: var(--muted); font-weight: 700; }
+@media (max-width: 760px) {
+  .plan-outlook, .health-row, .plan-more-body { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .planner-label { width: 100%; }
+  .lift-row { grid-template-columns: 1fr 1fr 1fr; }
+  .lift-bar { grid-column: span 2; }
+}

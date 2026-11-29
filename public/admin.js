@@ -935,18 +935,123 @@ function renderPromo() {
     document.getElementById("promo-end-mode-field")?.classList.add("hidden");
   }
 
-  const past = history.filter((row) => !row.active);
-  document.getElementById("promo-history").innerHTML = past.length
-    ? `<div class="table-wrap"><table><thead><tr><th>Giveaway</th><th>Length</th><th>Claimed</th><th>Paid next 24h</th></tr></thead><tbody>${past.map((row) => {
-        const hours = Math.max(0, Math.round((new Date(row.endsAt).getTime() - new Date(row.startsAt).getTime()) / 3600000));
-        const change = row.paidAfterKsh !== null && row.usualDayKsh ? Math.round(((row.paidAfterKsh - row.usualDayKsh) / row.usualDayKsh) * 100) : null;
-        const after = row.paidAfterKsh === null
-          ? "In 24h"
-          : `${fmtMoney(row.paidAfterKsh)}${change === null ? "" : ` <em class="trend-pill ${change >= 0 ? "positive" : "negative"}">${change >= 0 ? "+" : ""}${change}% vs usual</em>`}`;
-        return `<tr><td>${escapeHtml(fmtDate(row.startsAt))}</td><td>${hours}h</td><td>${row.claims}</td><td>${after}</td></tr>`;
-      }).join("")}</tbody></table></div>`
-    : "";
+  if (!running) void loadPlan();
+  renderPlanHistory();
 }
+
+// ---------- Giveaway planner ----------
+// The server plans it (promoPlanner.ts): best start from sales, people
+// online and the line; speed that fits the line; claims and next-day lift
+// from past giveaways of the same length; what pausing paid packages costs.
+const planState = { audience: "everyone", hours: 24, start: "best", plan: null, loading: false, again: false, tenantPolls: 0 };
+const fmtWhen = (value) => new Date(value).toLocaleString(undefined, { timeZone: "Africa/Nairobi", weekday: "short", hour: "2-digit", minute: "2-digit" });
+const fmtEnd = (value) => new Date(value).toLocaleString(undefined, { timeZone: "Africa/Nairobi", weekday: "short", hour: "numeric", minute: "2-digit" });
+const signed = (n) => `${n >= 0 ? "+" : ""}${n}%`;
+
+async function loadPlan() {
+  if (planState.loading) { planState.again = true; return; }
+  planState.loading = true;
+  try {
+    const custom = document.getElementById("promo-starts-at")?.value;
+    const start = planState.start === "custom" ? (custom ? new Date(custom).toISOString() : "best") : planState.start;
+    const query = new URLSearchParams({ hours: String(planState.hours), audience: planState.audience, start });
+    planState.plan = await api(adminApi(`/promo/plan?${query}`));
+    renderPlan();
+    renderPlanHistory();
+    // Housing is asked about each customer in the background: look again shortly.
+    const tenants = planState.plan?.tenants;
+    if (tenants?.pending && planState.tenantPolls < 6) {
+      planState.tenantPolls += 1;
+      setTimeout(() => void loadPlan(), 5000);
+    }
+  } catch (error) {
+    document.getElementById("plan-outlook").innerHTML = `<div class="empty-state">${escapeHtml(error instanceof Error ? error.message : "Couldn't plan")}</div>`;
+  } finally {
+    planState.loading = false;
+    if (planState.again) { planState.again = false; void loadPlan(); }
+  }
+}
+
+function planTile(label, value, note, tone = "") {
+  return `<div class="plan-tile ${tone}"><span>${escapeHtml(label)}</span><strong>${value}</strong>${note ? `<em>${escapeHtml(note)}</em>` : ""}</div>`;
+}
+
+function renderPlan() {
+  const plan = planState.plan;
+  if (!plan) return;
+  const tenants = plan.tenants?.value;
+  const count = document.getElementById("plan-tenant-count");
+  if (count) count.textContent = tenants ? `${tenants.eligible} can claim · ${tenants.rentOverdue + tenants.utilitiesOverdue} owe` : plan.tenants?.pending ? "checking…" : "";
+  document.getElementById("plan-best-label").textContent = fmtWhen(plan.suggestedStart);
+
+  const f = plan.forecast;
+  const basis = f.basedOn ? `from ${f.basedOn} ${f.similar ? "similar" : "past"} giveaway${f.basedOn === 1 ? "" : "s"}` : "no past giveaways yet";
+  const claims = f.claims === null ? "–" : `~${f.claims}`;
+  const lift = f.liftPct === null ? "–" : signed(f.liftPct);
+  const cost = plan.tenantsOnly ? "KSh 0" : `~${fmtMoney(plan.costKsh)}`;
+  const costNote = plan.tenantsOnly ? "paid packages keep running" : "usual paid sales in this window";
+  const line = plan.window.typicalLineMbps;
+  const tight = plan.window.minLineMbps;
+  const speedNote = line === null ? "no line readings yet"
+    : `~${plan.concurrent} at once on a ~${line} Mbps line${tight !== null && tight < line * 0.6 ? ` (~${tight} at the evening cap)` : ""}`;
+  document.getElementById("plan-outlook").innerHTML = [
+    planTile("Expect", `${claims} claims`, plan.tenantsOnly && tenants ? `${basis} · ${tenants.eligible} tenants can claim` : basis),
+    planTile("Next-day sales", lift, f.liftPct === null ? "" : "vs the same day other weeks", f.liftPct === null ? "" : f.liftPct >= 0 ? "good" : "bad"),
+    planTile("Costs", cost, costNote, plan.tenantsOnly ? "good" : ""),
+    planTile("Speed each", escapeHtml(plan.speed.rateLimit), speedNote)
+  ].join("");
+
+  const from = fmtWhen(plan.startsAt);
+  const until = fmtEnd(plan.endsAt);
+  const room = tight === null ? "" : tight >= 40 ? "the line has room throughout" : `the line drops to ~${tight} Mbps in the evening`;
+  const people = plan.window.peakOnline ? `~${plan.window.peakOnline} people usually online` : "";
+  document.getElementById("plan-reason").textContent = [`${from} → ${until}`, room, people].filter(Boolean).join(" · ");
+
+  const speedInput = document.getElementById("promo-rate-limit");
+  if (speedInput && document.activeElement !== speedInput) speedInput.placeholder = plan.speed.rateLimit;
+  const heading = document.getElementById("promo-heading");
+  if (heading) heading.placeholder = plan.tenantsOnly ? "Free WiFi for Village Inn tenants" : "Free WiFi on us";
+  const message = document.getElementById("promo-message");
+  if (message) message.placeholder = `Free until ${until}. Enjoy!`;
+  const pause = document.getElementById("promo-pause-existing");
+  if (pause) {
+    if (plan.tenantsOnly) pause.checked = false;
+    pause.disabled = plan.tenantsOnly;
+  }
+}
+
+function renderPlanHistory() {
+  const box = document.getElementById("promo-history");
+  if (!box) return;
+  const rows = (planState.plan?.history || []).filter((row) => row.hours > 0);
+  if (!rows.length) { box.innerHTML = ""; return; }
+  const maxLift = Math.max(25, ...rows.map((row) => Math.abs(row.liftPct ?? 0)));
+  const insight = planState.plan?.insight;
+  box.innerHTML = `${insight ? `<p class="plan-insight">${escapeHtml(insight)}</p>` : ""}<div class="lift-list">${rows.map((row) => {
+    const lift = row.liftPct;
+    const width = lift === null ? 0 : Math.round((Math.abs(lift) / maxLift) * 50);
+    const bar = lift === null
+      ? `<span class="lift-pending">${row.paidAfterKsh === null ? "in 24h" : "–"}</span>`
+      : `<span class="lift-bar"><i class="${lift >= 0 ? "up" : "down"}" style="${lift >= 0 ? "left:50%" : `left:${50 - width}%`};width:${width}%"></i></span><b class="${lift >= 0 ? "up" : "down"}">${signed(lift)}</b>`;
+    return `<div class="lift-row"><span>${escapeHtml(fmtWhen(row.startsAt))}</span><span>${row.hours}h${row.tenantsOnly ? " · tenants" : ""}</span><span>${row.claims} claimed</span>${bar}</div>`;
+  }).join("")}</div>`;
+}
+
+document.getElementById("promo-form")?.addEventListener("click", (event) => {
+  const button = event.target instanceof Element ? event.target.closest(".seg button") : null;
+  if (!button) return;
+  const group = button.parentElement;
+  group.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === button));
+  if (button.dataset.audience) { planState.audience = button.dataset.audience; planState.tenantPolls = 0; }
+  if (button.dataset.hours) planState.hours = Number(button.dataset.hours);
+  if (button.dataset.start) {
+    planState.start = button.dataset.start;
+    document.getElementById("promo-starts-at")?.classList.toggle("hidden", planState.start !== "custom");
+    if (planState.start === "custom") { document.getElementById("promo-starts-at")?.focus(); return; }
+  }
+  void loadPlan();
+});
+document.getElementById("promo-starts-at")?.addEventListener("change", () => void loadPlan());
 
 function formatMbps(value) {
   if (value === null || value === undefined || !Number.isFinite(Number(value))) return "—";
@@ -1164,6 +1269,7 @@ function renderLoyalty() {
   }
   document.getElementById("loyalty-status").textContent = setting.enabled ? "On" : "Off";
 
+  renderLoyaltyHealth(rounds);
   const round = rounds[0];
   const thisWeek = round && Date.now() - new Date(round.weekOf).getTime() < 7 * 24 * 3600 * 1000 ? round : null;
   const ranking = standings.length
@@ -1171,25 +1277,60 @@ function renderLoyalty() {
         <td>${row.rank}</td><td><span class="mono">${escapeHtml(row.phone)}</span></td><td>${escapeHtml(row.tier || "–")}</td>
         <td><strong>${row.score}</strong></td><td>${fmtMoney(row.spentKsh)}</td><td>${row.paidDays}</td></tr>`).join("")}</tbody></table></div>`
     : '<div class="empty-state">Nobody is ranked yet this month.</div>';
+  const rankingFold = `<details class="loyalty-live"><summary>${escapeHtml(fmtMonth(month))} ranking · ${standings.length} ranked</summary>${ranking}</details>`;
   const box = document.getElementById("loyalty-round");
   if (!thisWeek) {
-    box.innerHTML = `<div class="loyalty-head"><strong>${escapeHtml(fmtMonth(month))} ranking · ${standings.length} ranked · next pick Sunday</strong><button id="loyalty-pick" class="secondary" type="button">Pick this week now</button></div>${ranking}`;
+    box.innerHTML = `<div class="loyalty-head"><strong>Next pick Sunday</strong><button id="loyalty-pick" class="secondary" type="button">Pick this week now</button></div>${rankingFold}`;
     return;
   }
   const rewards = thisWeek.rewards || [];
   const claimed = rewards.filter((reward) => reward.status === "claimed").length;
-  const head = thisWeek.status === "released"
-    ? `<strong>This week (${escapeHtml(fmtMonth(thisWeek.month))} points) · out since ${escapeHtml(fmtDate(thisWeek.releasedAt))} · ${claimed} of ${rewards.length} claimed</strong>`
-    : `<strong>This week (${escapeHtml(fmtMonth(thisWeek.month))} points) · goes out ${escapeHtml(fmtDate(thisWeek.releaseAt))} · ${rewards.length} customers</strong>
-       <span class="action-row"><button id="loyalty-release" type="button">Give out now</button><button id="loyalty-cancel" class="secondary" type="button">Cancel</button></span>`;
   const scheduled = thisWeek.status === "scheduled";
+  const head = scheduled
+    ? `<strong>${rewards.length} customers · goes out ${escapeHtml(fmtWhen(thisWeek.releaseAt))}</strong>
+       <span class="action-row"><button id="loyalty-release" type="button">Give out now</button><button id="loyalty-cancel" class="secondary" type="button">Cancel</button></span>`
+    : `<strong>Out since ${escapeHtml(fmtWhen(thisWeek.releasedAt))} · ${claimed} of ${rewards.length} claimed</strong>`;
   const rewardRows = rewards.length
     ? `<div class="table-wrap"><table class="loyalty-table"><thead><tr><th>#</th><th>Phone</th><th>Tier</th><th>Points</th><th>${scheduled ? "" : "Picked"}</th></tr></thead><tbody>${rewards.map((reward) => `<tr>
         <td>${reward.rank}</td><td><span class="mono">${escapeHtml(reward.customerPhone)}</span></td><td>${escapeHtml(reward.tier)}</td><td><strong>${reward.points}</strong></td>
         <td>${scheduled ? `<button class="device-remove-btn" type="button" data-loyalty-remove="${escapeHtml(reward.customerPhone)}">Remove</button>` : escapeHtml(reward.choiceName || (reward.status === "available" ? "Not yet" : reward.status))}</td></tr>`).join("")}</tbody></table></div>`
     : '<div class="empty-state">Nobody qualified for this round.</div>';
-  box.innerHTML = `<div class="loyalty-head" data-round-id="${escapeHtml(thisWeek.id)}">${head}</div>${rewardRows}
-    <details class="loyalty-live"><summary>${escapeHtml(fmtMonth(month))} live ranking · ${standings.length} ranked</summary>${ranking}</details>`;
+  const tiers = [...new Set(rewards.map((reward) => reward.tier))].map((tier) => `${rewards.filter((r) => r.tier === tier).length} ${tier}`).join(" · ");
+  box.innerHTML = `<div class="loyalty-head" data-round-id="${escapeHtml(thisWeek.id)}">${head}</div>
+    <details class="loyalty-live"><summary>This week's list${tiers ? ` · ${escapeHtml(tiers)}` : ""}</summary>${rewardRows}</details>${rankingFold}`;
+}
+
+// How the weekly rewards are landing: claim rate now vs before, and whether
+// anyone takes the package card -- the numbers that say what to change.
+function renderLoyaltyHealth(rounds) {
+  const box = document.getElementById("loyalty-health");
+  if (!box) return;
+  const out = rounds.filter((round) => round.status === "released" && (round.rewards || []).length);
+  if (!out.length) { box.innerHTML = ""; return; }
+  const rate = (list) => {
+    const total = list.reduce((sum, round) => sum + round.rewards.length, 0);
+    const claimed = list.reduce((sum, round) => sum + round.rewards.filter((r) => r.status === "claimed").length, 0);
+    return total ? Math.round((claimed / total) * 100) : null;
+  };
+  // The newest round is still open for claims: judge the four before it.
+  const settled = out.length > 1 ? out.slice(1) : out;
+  const recent = rate(settled.slice(0, 4));
+  const before = settled.length > 4 ? rate(settled.slice(4, 8)) : null;
+  const claims = out.flatMap((round) => round.rewards.filter((r) => r.status === "claimed"));
+  const packages = claims.filter((r) => r.choice && r.choice !== "free").length;
+  const bars = [...settled].reverse().map((round) => {
+    const pct = rate([round]) ?? 0;
+    return `<i style="height:${Math.max(4, pct)}%" title="${escapeHtml(fmtDate(round.weekOf))}: ${pct}% claimed"></i>`;
+  }).join("");
+  const trend = recent !== null && before !== null ? `<em class="trend-pill ${recent >= before ? "positive" : "negative"}">${recent >= before ? "up" : "down"} from ${before}%</em>` : "";
+  const notes = [];
+  if (recent !== null && before !== null && recent < before - 15) notes.push("Fewer people claim than before: check the reward reaches them (SMS, portal card) or raise the free hours.");
+  if (claims.length >= 10 && packages / claims.length < 0.1) notes.push(`Only ${packages} of ${claims.length} claims took the package card: most want free time.`);
+  box.innerHTML = `<div class="health-row">
+      <div class="plan-tile"><span>Claimed</span><strong>${recent ?? "–"}%</strong>${trend}</div>
+      <div class="plan-tile spark"><span>Last ${settled.length} weeks</span><div class="spark-bars">${bars}</div></div>
+      <div class="plan-tile"><span>Package card</span><strong>${packages} of ${claims.length}</strong><em>claims</em></div>
+    </div>${notes.map((note) => `<p class="plan-insight">${escapeHtml(note)}</p>`).join("")}`;
 }
 function formatHours(seconds) {
   const hours = Math.round(Number(seconds || 0) / 3600);
@@ -2013,58 +2154,37 @@ const promoFormStatus = document.getElementById("promo-form-status");
 const promoSubmit = document.getElementById("promo-submit");
 const promoEndBtn = document.getElementById("promo-end-btn");
 
-// Tenants-only promos never pause paid packages (everyone else keeps paying).
-function syncPromoTenantsOnly() {
-  const tenantsOnly = document.getElementById("promo-tenants-only");
-  const pause = document.getElementById("promo-pause-existing");
-  if (!tenantsOnly || !pause) return;
-  if (tenantsOnly.checked) pause.checked = false;
-  pause.disabled = tenantsOnly.checked;
-}
-document.getElementById("promo-tenants-only")?.addEventListener("change", syncPromoTenantsOnly);
 
 promoForm?.addEventListener("submit", async (event) => {
   event.preventDefault();
   const siteId = (state.cache.sites || [])[0]?.id;
-  if (!siteId) {
-    setInlineStatus(promoFormStatus, "Create a site first", "bad");
-    return;
-  }
-  const startsAtValue = document.getElementById("promo-starts-at").value;
-  const endsAtValue = document.getElementById("promo-ends-at").value;
-  const startsAt = startsAtValue ? new Date(startsAtValue) : new Date();
-  const endsAt = endsAtValue ? new Date(endsAtValue) : null;
-  if (Number.isNaN(startsAt.getTime())) {
-    setInlineStatus(promoFormStatus, "Pick a valid \"Starts at\" time", "bad");
-    return;
-  }
-  if (!endsAt || Number.isNaN(endsAt.getTime())) {
-    setInlineStatus(promoFormStatus, "Pick a valid \"Valid till\" time", "bad");
-    return;
-  }
-  if (endsAt <= startsAt) {
-    setInlineStatus(promoFormStatus, "Valid till must be after Starts at", "bad");
-    return;
-  }
+  const plan = planState.plan;
+  if (!siteId) { setInlineStatus(promoFormStatus, "Create a site first", "bad"); return; }
+  if (!plan) { setInlineStatus(promoFormStatus, "Still planning", "bad"); return; }
+  // "Now" means now, not when the plan was fetched.
+  const startsAt = planState.start === "now" ? new Date() : new Date(plan.startsAt);
+  const endsAt = new Date(startsAt.getTime() + plan.hours * 3600 * 1000);
+  const tenantsOnly = planState.audience === "tenants";
+  const value = (id) => document.getElementById(id).value.trim();
+  const until = fmtEnd(endsAt);
+  const who = tenantsOnly ? "Village Inn tenants" : "everyone";
+  if (!window.confirm(`Free WiFi for ${who}, ${fmtWhen(startsAt)} → ${until}?`)) return;
   promoSubmit.disabled = true;
   setInlineStatus(promoFormStatus, startsAt <= new Date() ? "Starting" : "Scheduling");
   try {
     await writeApi(adminApi("/promo/start"), "POST", {
       siteId,
-      heading: document.getElementById("promo-heading").value.trim() || undefined,
-      message: document.getElementById("promo-message").value.trim() || undefined,
+      heading: value("promo-heading") || (tenantsOnly ? "Free WiFi for Village Inn tenants" : "Free WiFi on us"),
+      message: value("promo-message") || `Free until ${until}. Enjoy!`,
       startsAt: startsAt.toISOString(),
       endsAt: endsAt.toISOString(),
-      rateLimit: document.getElementById("promo-rate-limit").value.trim() || undefined,
+      rateLimit: value("promo-rate-limit") || plan.speed.rateLimit,
       deviceLimit: Number(document.getElementById("promo-device-limit").value) || 1,
-      pauseExisting: document.getElementById("promo-pause-existing").checked,
-      tenantsOnly: document.getElementById("promo-tenants-only").checked
+      pauseExisting: !tenantsOnly && document.getElementById("promo-pause-existing").checked,
+      tenantsOnly
     });
     setInlineStatus(promoFormStatus, startsAt <= new Date() ? "Live" : "Scheduled", "ok");
-    promoForm.reset();
-    document.getElementById("promo-device-limit").value = "1";
-    document.getElementById("promo-pause-existing").checked = true;
-    syncPromoTenantsOnly();
+    ["promo-heading", "promo-message", "promo-rate-limit"].forEach((id) => { document.getElementById(id).value = ""; });
     await loadDashboard();
     setPage("promo");
   } catch (error) {

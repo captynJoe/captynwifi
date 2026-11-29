@@ -17,6 +17,7 @@ import { issueVoucher } from "../services/voucherIssuance.js";
 import { normalizeKenyaPhone } from "../lib/phone.js";
 import { PROMO_PLAN_SOURCE, endPromo, getActivePromo, startPromo } from "../services/promo.js";
 import { housingConfigured } from "../services/housingStanding.js";
+import { planGiveaway } from "../services/promoPlanner.js";
 import { lineSummaries, runIspProbe } from "../services/ispProbe.js";
 import { getFairShareLimit, routerSetupHealth } from "../services/routeros.js";
 import { closeUnappliedPayment, creditUnappliedPayment, listUnappliedPayments } from "../services/unappliedPayments.js";
@@ -2154,6 +2155,21 @@ adminRouter.get("/promo/history", async (_req, res, next) => {
   }
 });
 
+// Giveaway planner: best start, speed, forecast and cost for a length and
+// audience (see promoPlanner.ts). start = "now" | "best" (default) | ISO time.
+adminRouter.get("/promo/plan", async (req, res, next) => {
+  try {
+    const hours = Number(req.query.hours) || 2;
+    const tenantsOnly = req.query.audience === "tenants";
+    const start = typeof req.query.start === "string" ? req.query.start : "best";
+    const startsAt = start === "now" ? null : start === "best" ? undefined : new Date(start);
+    if (startsAt instanceof Date && Number.isNaN(startsAt.getTime())) return res.status(400).json({ error: "Invalid start" });
+    return sendData(res, await planGiveaway(prisma, { hours, tenantsOnly, startsAt }));
+  } catch (error) {
+    return next(error);
+  }
+});
+
 const startPromoSchema = z.object({
   siteId: z.string().min(1),
   heading: z.string().trim().min(1).max(120).optional(),
@@ -2207,7 +2223,8 @@ adminRouter.get("/loyalty", async (_req, res, next) => {
     const { setting, month, ranked } = await monthStandings(prisma);
     const rounds = await prisma.wifiLoyaltyRound.findMany({
       orderBy: { weekOf: "desc" },
-      take: 4,
+      // Eight weeks, so the page can show how claiming is trending.
+      take: 8,
       include: { rewards: { orderBy: { rank: "asc" } } }
     });
     const planIds = [...new Set(rounds.flatMap((round) => round.rewards.map((reward) => reward.choice)).filter((id): id is string => Boolean(id) && id !== "free"))];
