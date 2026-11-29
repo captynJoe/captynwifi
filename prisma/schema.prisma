@@ -753,3 +753,46 @@ model WifiLinkCode {
 
   @@index([phone, createdAt])
 }
+
+// "Sell on CAPTYN, get free WiFi" (services/sellerRewards.ts). Amounts are set
+// on the admin Promo page; the house-link reward's hours live here too, so
+// every free-time reward is configured in one place.
+model WifiSellerRewardSetting {
+  id                    String   @id @default("default")
+  enabled               Boolean  @default(false)
+  firstListingHours     Int      @default(24)
+  // The first listing must stay up this long (admins review live listings)
+  // before its reward is paid.
+  firstListingHoldHours Int      @default(24)
+  firstSaleHours        Int      @default(72)
+  weeklyHours           Int      @default(12)
+  weeklyNeedsSale       Boolean  @default(true)
+  // Count rewards per Village Inn house, not just per phone.
+  onePerHouse           Boolean  @default(true)
+  houseLinkHours        Int      @default(12)
+  updatedAt             DateTime @updatedAt
+}
+
+// A resident who tapped "Start selling" with a phone confirmed in My WiFi.
+model WifiSellerLink {
+  id            String    @id @default(uuid())
+  phone         String    @unique
+  startedAt     DateTime  @default(now())
+  lastCheckedAt DateTime?
+}
+
+// One row per reward decided, so none is paid twice: kind "first_listing" and
+// "first_sale" once per phone (and per house when onePerHouse), "weekly" once
+// per ISO week.
+model WifiSellerReward {
+  id        String   @id @default(uuid())
+  phone     String
+  kind      String
+  period    String   @default("")
+  houseKey  String?
+  creditId  String?
+  createdAt DateTime @default(now())
+
+  @@unique([phone, kind, period])
+  @@index([kind, houseKey])
+}

@@ -492,6 +492,23 @@
             </form>
             </details>
           </article>
+          <article class="surface span-12">
+            <div class="panel-head"><h2>Seller Rewards</h2><span id="seller-rewards-status"></span></div>
+            <form id="seller-rewards-form" class="setup-body loyalty-form">
+              <div class="loyalty-settings">
+                <label class="check-field" for="seller-rewards-enabled"><input id="seller-rewards-enabled" type="checkbox" /><span>On</span></label>
+                <label class="field" for="seller-rewards-first-listing"><span>First listing (hours free)</span><input id="seller-rewards-first-listing" type="number" min="0" max="720" required /></label>
+                <label class="field" for="seller-rewards-hold"><span>Listing up for (hours)</span><input id="seller-rewards-hold" type="number" min="0" max="168" required /></label>
+                <label class="field" for="seller-rewards-first-sale"><span>First sale (hours free)</span><input id="seller-rewards-first-sale" type="number" min="0" max="720" required /></label>
+                <label class="field" for="seller-rewards-weekly"><span>Each active week (hours free)</span><input id="seller-rewards-weekly" type="number" min="0" max="720" required /></label>
+                <label class="check-field" for="seller-rewards-weekly-sale"><input id="seller-rewards-weekly-sale" type="checkbox" /><span>Week needs a sale</span></label>
+                <label class="check-field" for="seller-rewards-per-house"><input id="seller-rewards-per-house" type="checkbox" /><span>One per house</span></label>
+                <label class="field" for="seller-rewards-house-link"><span>House link (hours free)</span><input id="seller-rewards-house-link" type="number" min="0" max="720" required /></label>
+              </div>
+              <p id="seller-rewards-numbers" class="muted"></p>
+              <div class="loyalty-actions"><button id="seller-rewards-save" type="submit">Save</button></div>
+            </form>
+          </article>
         </section>
 
         <section class="page-grid hidden" data-page-panel="accounting">

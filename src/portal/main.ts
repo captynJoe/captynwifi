@@ -531,6 +531,70 @@ async function loadRewards() {
     // Rewards are extra; never block access on them.
   }
 }
+// "Sell on CAPTYN, get free WiFi": shown on the You're online panel while the
+// admin has seller rewards on, with the hours they set. The link needs a phone
+// confirmed in My WiFi, which is where the reward is paid.
+const sellCtaEl = document.getElementById("sell-cta");
+const sellCtaHoursEl = document.getElementById("sell-cta-hours");
+const sellCtaBtn = document.getElementById("sell-cta-btn") as HTMLButtonElement | null;
+const sellCtaStatusEl = document.getElementById("sell-cta-status");
+let sellCtaLoaded = false;
+
+function freeTimeLabel(hours: number) {
+  if (hours % 24 === 0) return `${hours / 24} day${hours === 24 ? "" : "s"} of free WiFi`;
+  return `${hours} hours of free WiFi`;
+}
+
+function showSellCtaStatus(message: string, html = false) {
+  if (!sellCtaStatusEl) return;
+  if (html) sellCtaStatusEl.innerHTML = message;
+  else sellCtaStatusEl.textContent = message;
+  sellCtaStatusEl.classList.remove("hidden");
+}
+
+async function loadSellCta() {
+  if (!sellCtaEl || sellCtaLoaded) return;
+  sellCtaLoaded = true;
+  try {
+    const response = await fetch(api("/account/seller-rewards"));
+    const payload = await response.json() as { data?: { enabled: boolean; firstListingHours?: number } };
+    const hours = payload.data?.enabled ? Number(payload.data.firstListingHours || 0) : 0;
+    if (!hours) return;
+    if (sellCtaHoursEl) sellCtaHoursEl.textContent = freeTimeLabel(hours);
+    sellCtaEl.classList.remove("hidden");
+  } catch (_error) {
+    // An offer on top of the access screen: never worth an error.
+    sellCtaLoaded = false;
+  }
+}
+
+sellCtaBtn?.addEventListener("click", async () => {
+  const token = accountToken();
+  if (!token) {
+    showSellCtaStatus('Confirm your phone in <a href="devices.html">My WiFi</a> first, so the free WiFi reaches you.', true);
+    return;
+  }
+  sellCtaBtn.disabled = true;
+  try {
+    const response = await fetch(api("/account/sell-link"), { method: "POST", headers: { "x-captyn-wifi-account": token } });
+    const payload = await response.json().catch(() => ({})) as { data?: { url?: string }; error?: string; code?: string };
+    if (response.status === 401) {
+      showSellCtaStatus('Confirm your phone in <a href="devices.html">My WiFi</a> again, then tap Start selling.', true);
+      return;
+    }
+    if (!response.ok || !payload.data?.url) {
+      if (payload.code === "seller_rewards_off") sellCtaEl?.classList.add("hidden");
+      showSellCtaStatus(payload.error || "Couldn't open Seller Hub. Try again in a minute.");
+      return;
+    }
+    window.location.href = payload.data.url;
+  } catch (_error) {
+    showSellCtaStatus("Couldn't open Seller Hub. Try again in a minute.");
+  } finally {
+    sellCtaBtn.disabled = false;
+  }
+});
+
 function renderRewards() {
   if (!rewardsEl) return;
   const data = rewardsData;
@@ -2121,6 +2185,7 @@ function showConnectedPanel(entitlement: Entitlement, { heading, skipAutoConnect
   renderOutageNote(entitlement);
   state.currentEntitlement = entitlement;
   renderRewards();
+  void loadSellCta();
   hideDeviceLimitNotice();
   renderDeviceList(entitlement);
   // Remembered access (a later visit on this device) doesn't carry the

@@ -139,6 +139,12 @@ export const config = {
     // No table = the router's main route (one line, today's setup).
     wanLines: readWanLines(process.env.CAPTYN_WIFI_WAN_LINES ?? "ether1||Mymanga")
   },
+  // captyn.shop, asked for a resident seller's standing before a "Sell on
+  // CAPTYN, get free WiFi" reward. The secret also signs the Start selling link.
+  shop: {
+    apiUrl: (process.env.CAPTYN_SHOP_API_URL ?? "https://captyn.shop").replace(/\/+$/, ""),
+    wifiSecret: (process.env.CAPTYN_SHOP_WIFI_SECRET ?? "").trim()
+  },
   // CAPTYN Housing, asked whether a tenant's house is in good standing before
   // a tenants-only promo. Same shared token as Housing -> WiFi.
   housing: {

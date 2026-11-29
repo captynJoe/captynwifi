@@ -345,7 +345,7 @@ function publicCreditNotification(credit: WifiCredit, now = new Date()) {
   return {
     id: `credit-${credit.id}`,
     type: "credit_available",
-    title: creditMessage(credit.metadata, "title") ?? (credit.reason === "LOYALTY_REWARD" || credit.reason === "HOUSING_LINK_REWARD" ? "Free WiFi, on us" : "Free internet waiting"),
+    title: creditMessage(credit.metadata, "title") ?? (credit.reason === "LOYALTY_REWARD" || credit.reason === "HOUSING_LINK_REWARD" || credit.reason === "SELLER_REWARD" ? "Free WiFi, on us" : "Free internet waiting"),
     body: creditActivationBody(credit),
     readAt: null,
     createdAt: credit.createdAt,

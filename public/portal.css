@@ -540,3 +540,7 @@ button.extend-period-btn:hover, button#pay-button:hover { filter: brightness(1.0
 .device-tag.online { background: var(--green-soft, var(--brand-blue-soft)); color: var(--green, var(--brand-blue)); }
 .device-tag.offline { background: var(--surface-soft); color: var(--muted); }
 .account-back { text-align: center; text-decoration: none; }
+
+/* "Sell on CAPTYN, get free WiFi" on the You're online panel. */
+.sell-cta { display: grid; gap: 8px; margin-top: 12px; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
+.sell-cta-title { margin: 0; font-weight: 700; }

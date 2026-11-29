@@ -22,6 +22,7 @@ import { lineSummaries, runIspProbe } from "../services/ispProbe.js";
 import { getFairShareLimit, routerSetupHealth } from "../services/routeros.js";
 import { closeUnappliedPayment, creditUnappliedPayment, listUnappliedPayments } from "../services/unappliedPayments.js";
 import { getLoyaltySetting, monthStandings, pickLoyaltyRound, releaseLoyaltyRound, tierForRank } from "../services/loyalty.js";
+import { getSellerRewardSettings, sellerRewardsConfigured } from "../services/sellerRewards.js";
 import { DYNAMIC_PLAN_SOURCE, refreshMirrorForBaseline } from "../services/dynamicPlanEngine.js";
 import { ensureConnectCode } from "../services/connectCode.js";
 import { deviceCap } from "../services/deviceLedger.js";
@@ -2211,6 +2212,52 @@ adminRouter.post("/promo/end", async (req, res, next) => {
     const { mode } = endPromoSchema.parse(req.body ?? {});
     const result = await endPromo(prisma, promo.id, { revokeExisting: mode === "everyone" });
     return sendData(res, result);
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// "Sell on CAPTYN, get free WiFi" (services/sellerRewards.ts): the amounts,
+// plus how many residents started selling and what has been paid.
+adminRouter.get("/seller-rewards", async (_req, res, next) => {
+  try {
+    const since = new Date(Date.now() - 30 * 24 * 3600 * 1000);
+    const [setting, started, rewards] = await Promise.all([
+      getSellerRewardSettings(prisma),
+      prisma.wifiSellerLink.count(),
+      prisma.wifiSellerReward.groupBy({ by: ["kind"], where: { createdAt: { gte: since }, creditId: { not: null } }, _count: { _all: true } })
+    ]);
+    return sendData(res, {
+      setting,
+      configured: sellerRewardsConfigured(),
+      startedSelling: started,
+      paidLast30Days: Object.fromEntries(rewards.map((row) => [row.kind, row._count._all]))
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+const hoursField = z.coerce.number().int().min(0).max(720);
+const sellerRewardSettingSchema = z.object({
+  enabled: z.boolean(),
+  firstListingHours: hoursField,
+  firstListingHoldHours: z.coerce.number().int().min(0).max(168),
+  firstSaleHours: hoursField,
+  weeklyHours: hoursField,
+  weeklyNeedsSale: z.boolean(),
+  onePerHouse: z.boolean(),
+  houseLinkHours: hoursField
+});
+
+adminRouter.put("/seller-rewards", async (req, res, next) => {
+  try {
+    const data = sellerRewardSettingSchema.parse(req.body);
+    if (data.enabled && !sellerRewardsConfigured()) {
+      return res.status(400).json({ error: "The captyn.shop link isn't set up (CAPTYN_SHOP_WIFI_SECRET), so sellers can't be checked." });
+    }
+    const setting = await prisma.wifiSellerRewardSetting.upsert({ where: { id: "default" }, update: data, create: { id: "default", ...data } });
+    return sendData(res, setting);
   } catch (error) {
     return next(error);
   }

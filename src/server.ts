@@ -14,6 +14,7 @@ import { fairShareWatchdog } from "./services/ispProbe.js";
 import { accountRouter } from "./routes/account.js";
 import { runLoyaltyCycle } from "./services/loyalty.js";
 import { captureNetworkCapacitySample } from "./services/networkCapacityMonitor.js";
+import { runSellerRewardCycle } from "./services/sellerRewards.js";
 import { prisma } from "./prisma.js";
 
 const app = express();
@@ -89,6 +90,16 @@ setInterval(() => {
     })
     .catch((error) => console.error("M-PESA reconcile error:", error));
 }, 2 * 60 * 1000).unref();
+
+// "Sell on CAPTYN, get free WiFi": asks captyn.shop about residents who
+// started selling and pays what they've earned (services/sellerRewards.ts).
+setInterval(() => {
+  runSellerRewardCycle(prisma)
+    .then(({ checked, granted }) => {
+      if (granted) console.log(`Seller rewards: checked ${checked}, granted ${granted}`);
+    })
+    .catch((error) => console.error("Seller rewards cycle error:", error));
+}, 15 * 60 * 1000).unref();
 
 // Weekly regulars reward: picks on Sundays, releases on the round's random day.
 setInterval(() => {

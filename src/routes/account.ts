@@ -14,6 +14,7 @@ import {
 import { redeemLinkCode } from "../services/linkCode.js";
 import { maskPhone } from "../services/clientTrace.js";
 import { rewardHousingLink } from "../services/linkReward.js";
+import { getSellerRewardSettings, sellerLinkUrl, sellerRewardsConfigured } from "../services/sellerRewards.js";
 import { smsConfigured } from "../services/sms.js";
 
 // Customer accounts ("My WiFi"). Limits are per phone, not per IP: every
@@ -103,6 +104,36 @@ accountRouter.post("/link-code", siteLimit, linkCodeLimit, async (req, res, next
     return res.json({ data: { token, expiresAt, phone: maskPhone(record.phone), houseNumber: record.houseNumber, linkReward } });
   } catch (error) {
     return sendAccountError(error, res, next);
+  }
+});
+
+// "Sell on CAPTYN, get free WiFi": what the offer is right now (the portal
+// shows the hours set on the admin Promo page), and the Start selling link,
+// which only a phone confirmed in My WiFi can get.
+accountRouter.get("/seller-rewards", siteLimit, async (_req, res, next) => {
+  try {
+    const settings = await getSellerRewardSettings(prisma);
+    const on = settings.enabled && sellerRewardsConfigured();
+    return res.json({ data: on
+      ? { enabled: true, firstListingHours: settings.firstListingHours, firstSaleHours: settings.firstSaleHours, weeklyHours: settings.weeklyHours }
+      : { enabled: false } });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+accountRouter.post("/sell-link", siteLimit, async (req, res, next) => {
+  try {
+    const session = await requireAccount(req, res);
+    if (!session) return;
+    const settings = await getSellerRewardSettings(prisma);
+    if (!settings.enabled || !sellerRewardsConfigured()) {
+      return res.status(409).json({ error: "Selling rewards are off right now.", code: "seller_rewards_off" });
+    }
+    await prisma.wifiSellerLink.upsert({ where: { phone: session.phone }, update: {}, create: { phone: session.phone } });
+    return res.json({ data: { url: sellerLinkUrl(session.phone) } });
+  } catch (error) {
+    return next(error);
   }
 });
 

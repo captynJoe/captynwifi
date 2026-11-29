@@ -2,9 +2,11 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import { config } from "../config.js";
 import { grantWifiCredit } from "./credits.js";
 import { fetchHousingStanding, housingConfigured, type HousingStanding } from "./housingStanding.js";
+import { getSellerRewardSettings } from "./sellerRewards.js";
 
 // Confirming a Village Inn tenant's phone in My WiFi links it to their house.
-// The first link of each tenancy earns 12 hours, as a credit the tenant
+// The first link of each tenancy earns free hours (12 unless changed on the
+// admin Promo page, with the seller rewards), as a credit the tenant
 // activates on the device they choose -- only if nothing is overdue at that
 // moment. Either way the outcome is recorded, so it's decided once.
 
@@ -47,9 +49,10 @@ export async function rewardHousingLink(prisma: PrismaClient, phone: string): Pr
   }
   if (outcome === "declined_overdue") return { status: "declined_overdue", houseNumber };
 
+  const hours = (await getSellerRewardSettings(prisma)).houseLinkHours;
   const credit = await grantWifiCredit(prisma, {
     customerPhone: phone,
-    durationSeconds: LINK_REWARD_SECONDS,
+    durationSeconds: hours > 0 ? hours * 3600 : LINK_REWARD_SECONDS,
     deviceLimit: 1,
     reason: "HOUSING_LINK_REWARD",
     sourceReference: `housing-link:${tenancyId}`,
@@ -57,5 +60,5 @@ export async function rewardHousingLink(prisma: PrismaClient, phone: string): Pr
     createdBy: "housing-link"
   });
   await prisma.wifiLinkReward.update({ where: { id: reward.id }, data: { creditId: credit.id } });
-  return { status: "granted", houseNumber, hours: LINK_REWARD_SECONDS / 3600, creditId: credit.id };
+  return { status: "granted", houseNumber, hours: credit.durationSeconds / 3600, creditId: credit.id };
 }

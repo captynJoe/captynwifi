@@ -111,6 +111,7 @@ const endpoints = {
   outageCredits: adminApi("/outage-credits"),
   promo: adminApi("/promo"),
   loyalty: adminApi("/loyalty"),
+  sellerRewards: adminApi("/seller-rewards"),
   promoHistory: adminApi("/promo/history")
 };
 
@@ -1272,6 +1273,26 @@ function tierRowHtml(tier = { name: "", maxRank: "", freeHours: 0 }) {
     <td><button class="device-remove-btn" type="button" data-remove-tier>Remove</button></td>
   </tr>`;
 }
+function renderSellerRewards() {
+  const data = state.cache.sellerRewards;
+  if (!data) return;
+  const { setting, configured, startedSelling = 0, paidLast30Days = {} } = data;
+  const form = document.getElementById("seller-rewards-form");
+  if (!form.contains(document.activeElement)) {
+    document.getElementById("seller-rewards-enabled").checked = Boolean(setting.enabled);
+    document.getElementById("seller-rewards-first-listing").value = setting.firstListingHours;
+    document.getElementById("seller-rewards-hold").value = setting.firstListingHoldHours;
+    document.getElementById("seller-rewards-first-sale").value = setting.firstSaleHours;
+    document.getElementById("seller-rewards-weekly").value = setting.weeklyHours;
+    document.getElementById("seller-rewards-weekly-sale").checked = Boolean(setting.weeklyNeedsSale);
+    document.getElementById("seller-rewards-per-house").checked = Boolean(setting.onePerHouse);
+    document.getElementById("seller-rewards-house-link").value = setting.houseLinkHours;
+  }
+  document.getElementById("seller-rewards-status").textContent = !configured ? "captyn.shop link not set up" : setting.enabled ? "On" : "Off";
+  const paid = (kind) => Number(paidLast30Days[kind] || 0);
+  document.getElementById("seller-rewards-numbers").textContent =
+    `${startedSelling} started selling · last 30 days: ${paid("first_listing")} first listings, ${paid("first_sale")} first sales, ${paid("weekly")} active weeks rewarded`;
+}
 function renderLoyalty() {
   const data = state.cache.loyalty;
   if (!data) return;
@@ -1591,6 +1612,7 @@ function renderAll() {
   renderOutageCredits();
   renderPromo();
   renderLoyalty();
+  renderSellerRewards();
   renderVouchers();
 
   const payments = state.cache.payments || [];
@@ -1784,7 +1806,7 @@ async function loadDashboard() {
   setAuthError("");
   refreshBtn.disabled = true;
   try {
-    const [summary, sites, plans, speedColors, payments, entitlements, pppoeAccounts, projections, accounting, networkStatus, governorStatus, dynamicPlanStatus, outageCredits, promo, loyalty, promoHistory] = await Promise.all([
+    const [summary, sites, plans, speedColors, payments, entitlements, pppoeAccounts, projections, accounting, networkStatus, governorStatus, dynamicPlanStatus, outageCredits, promo, loyalty, sellerRewards, promoHistory] = await Promise.all([
       api(adminApi("/summary")),
       api(endpoints.sites),
       api(endpoints.plans),
@@ -1801,9 +1823,10 @@ async function loadDashboard() {
       api(endpoints.promo),
       // Optional: the dashboard still loads if this one call fails.
       api(endpoints.loyalty).catch(() => null),
+      api(endpoints.sellerRewards).catch(() => null),
       api(endpoints.promoHistory).catch(() => [])
     ]);
-    state.cache = { sites, plans, speedColors, payments, entitlements, pppoeAccounts, projections, accounting, networkStatus, governorStatus, dynamicPlanStatus, outageCredits, promo, loyalty, promoHistory };
+    state.cache = { sites, plans, speedColors, payments, entitlements, pppoeAccounts, projections, accounting, networkStatus, governorStatus, dynamicPlanStatus, outageCredits, promo, loyalty, sellerRewards, promoHistory };
     renderSummary(summary);
     renderAll();
     renderSpeedColorEditor();
@@ -2207,6 +2230,34 @@ promoForm?.addEventListener("submit", async (event) => {
     setInlineStatus(promoFormStatus, error instanceof Error ? error.message : "Failed", "bad");
   } finally {
     promoSubmit.disabled = false;
+  }
+});
+
+document.getElementById("seller-rewards-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const status = document.getElementById("seller-rewards-status");
+  const save = document.getElementById("seller-rewards-save");
+  const hours = (id) => Number(document.getElementById(id).value || 0);
+  save.disabled = true;
+  try {
+    await writeApi(adminApi("/seller-rewards"), "PUT", {
+      enabled: document.getElementById("seller-rewards-enabled").checked,
+      firstListingHours: hours("seller-rewards-first-listing"),
+      firstListingHoldHours: hours("seller-rewards-hold"),
+      firstSaleHours: hours("seller-rewards-first-sale"),
+      weeklyHours: hours("seller-rewards-weekly"),
+      weeklyNeedsSale: document.getElementById("seller-rewards-weekly-sale").checked,
+      onePerHouse: document.getElementById("seller-rewards-per-house").checked,
+      houseLinkHours: hours("seller-rewards-house-link")
+    });
+    state.cache.sellerRewards = await api(endpoints.sellerRewards);
+    document.activeElement?.blur?.();
+    renderSellerRewards();
+    status.textContent = "Saved";
+  } catch (error) {
+    status.textContent = error instanceof Error ? error.message : "Failed";
+  } finally {
+    save.disabled = false;
   }
 });
 
