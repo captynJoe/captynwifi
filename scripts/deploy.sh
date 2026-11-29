@@ -8,7 +8,7 @@
 #   3. Only then are wifi_api and radius_worker restarted. Their start script
 #      sees the build is current and skips straight to running (seconds).
 #   4. Waits until the API answers healthy and the worker is running, then
-#      restarts the payment worker on the finished code.
+#      restarts the payment worker and the governor on the finished code.
 #
 # Usage: scripts/deploy.sh            (from anywhere)
 #        scripts/deploy.sh --skip-tests
@@ -18,6 +18,7 @@ cd "$(dirname "$0")/.."
 API=captyn-wifi-wifi_api-1
 WORKER=captyn-wifi-radius_worker-1
 PAYMENTS=captyn-wifi-payment_activation_worker-1
+GOVERNOR=captyn-wifi-wifi_governor-1
 start_time=$(date +%s)
 step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 ok() { printf '    \033[32m✓\033[0m %s\n' "$*"; }
@@ -50,7 +51,7 @@ ok "compiled ($(elapsed))"
 # changed, mark it so the restart doesn't reinstall for nothing.
 lock_hash=$(sha256sum package-lock.json | cut -c1-64)
 lock_mtime=$(stat -c %Y package-lock.json)
-for c in "$API" "$WORKER" captyn-wifi-wifi_governor-1; do
+for c in "$API" "$WORKER" "$GOVERNOR"; do
   docker inspect "$c" >/dev/null 2>&1 || continue
   started=$(date -d "$(docker inspect -f '{{.State.StartedAt}}' "$c")" +%s)
   if [ "$started" -gt "$lock_mtime" ]; then
@@ -95,6 +96,21 @@ done
 docker logs --since "$(date -u -d @"$pay_at" +%Y-%m-%dT%H:%M:%S)" "$PAYMENTS" 2>&1 | grep -q "worker started" \
   || { docker logs --tail 30 "$PAYMENTS"; fail "payment worker didn't start (logs above)"; }
 ok "payment worker running"
+
+# The governor is in its own compose profile, so the restart above never
+# touched it and it kept running old code across deploys.
+if docker inspect "$GOVERNOR" >/dev/null 2>&1; then
+  step "Restarting the governor on the finished code"
+  gov_at=$(date +%s)
+  docker compose --profile governor up -d --force-recreate wifi_governor >/dev/null 2>&1
+  for _ in $(seq 1 90); do
+    docker logs --since "$(date -u -d @"$gov_at" +%Y-%m-%dT%H:%M:%S)" "$GOVERNOR" 2>&1 | grep -qE "dynamic governor running|both disabled" && break
+    sleep 2
+  done
+  docker logs --since "$(date -u -d @"$gov_at" +%Y-%m-%dT%H:%M:%S)" "$GOVERNOR" 2>&1 | grep -qE "dynamic governor running|both disabled" \
+    || { docker logs --tail 30 "$GOVERNOR"; fail "governor didn't start (logs above); everything else is deployed"; }
+  ok "governor running"
+fi
 
 step "Checking from outside"
 code=$(curl -s -o /dev/null -w '%{http_code}' -m 10 https://captyn.shop/wifi/ || echo "---")
