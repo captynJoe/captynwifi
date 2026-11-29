@@ -965,11 +965,27 @@ async function loadPlan() {
       setTimeout(() => void loadPlan(), 5000);
     }
   } catch (error) {
-    document.getElementById("plan-outlook").innerHTML = `<div class="empty-state">${escapeHtml(error instanceof Error ? error.message : "Couldn't plan")}</div>`;
+    // No planner (API not updated yet, or it failed): still let a giveaway
+    // start, on plain defaults, and say so.
+    planState.plan = fallbackPlan();
+    renderPlan();
+    document.getElementById("plan-reason").textContent = `Planner unavailable (${error instanceof Error ? error.message : "error"}): starts and speed use defaults.`;
   } finally {
     planState.loading = false;
     if (planState.again) { planState.again = false; void loadPlan(); }
   }
+}
+
+function fallbackPlan() {
+  const custom = document.getElementById("promo-starts-at")?.value;
+  const nextHour = new Date(Math.ceil((Date.now() + 10 * 60 * 1000) / 3600000) * 3600000);
+  const startsAt = planState.start === "now" ? new Date() : planState.start === "custom" && custom ? new Date(custom) : nextHour;
+  return {
+    startsAt, endsAt: new Date(startsAt.getTime() + planState.hours * 3600000), suggestedStart: nextHour, hours: planState.hours,
+    tenantsOnly: planState.audience === "tenants", window: { usualPaidKsh: 0, minLineMbps: null, typicalLineMbps: null, peakOnline: null },
+    forecast: { claims: null, liftPct: null, basedOn: 0, similar: false }, costKsh: 0, speed: { rateLimit: "2M/4M", downMbps: 4 },
+    concurrent: 0, tenants: null, history: [], insight: null, fallback: true
+  };
 }
 
 function planTile(label, value, note, tone = "") {
@@ -988,7 +1004,7 @@ function renderPlan() {
   const basis = f.basedOn ? `from ${f.basedOn} ${f.similar ? "similar" : "past"} giveaway${f.basedOn === 1 ? "" : "s"}` : "no past giveaways yet";
   const claims = f.claims === null ? "–" : `~${f.claims}`;
   const lift = f.liftPct === null ? "–" : signed(f.liftPct);
-  const cost = plan.tenantsOnly ? "KSh 0" : `~${fmtMoney(plan.costKsh)}`;
+  const cost = plan.tenantsOnly ? "KSh 0" : plan.fallback ? "–" : `~${fmtMoney(plan.costKsh)}`;
   const costNote = plan.tenantsOnly ? "paid packages keep running" : "usual paid sales in this window";
   const line = plan.window.typicalLineMbps;
   const tight = plan.window.minLineMbps;
