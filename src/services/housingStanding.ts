@@ -6,7 +6,7 @@ import { config } from "../config.js";
 // through a confirmed M-PESA payment phone, never a typed one, and gets back
 // yes/no, the house number and a reason, never amounts.
 
-export type HousingStandingReason = "good_standing" | "rent_overdue" | "utilities_overdue" | "not_a_tenant";
+export type HousingStandingReason = "good_standing" | "rent_overdue" | "utilities_overdue" | "deposit_due" | "not_a_tenant";
 export type HousingStanding = { eligible: boolean; reason: HousingStandingReason; houseNumber?: string; tenancyId?: string };
 
 const PHONE_LOOKBACK_DAYS = 60;
@@ -67,11 +67,17 @@ export function promoGateResult(buildingName: string, phone: string | null, stan
   }
   if (standing.eligible) return { allowed: true, houseNumber: standing.houseNumber };
   const house = standing.houseNumber ? `House ${standing.houseNumber}` : "Your house";
+  // Each says what to do: pay in the CAPTYN Housing app (where the amounts
+  // are -- WiFi never sees them), then Check again unlocks it at once.
+  const payThen = "Pay it in the CAPTYN Housing app, then tap Check again.";
   if (standing.reason === "rent_overdue") {
-    return { allowed: false, code: "rent_overdue", message: `${house} has overdue rent. Once it's cleared, this offer unlocks.` };
+    return { allowed: false, code: "rent_overdue", message: `${house} has overdue rent, so this offer isn't available yet. ${payThen}` };
   }
   if (standing.reason === "utilities_overdue") {
-    return { allowed: false, code: "utilities_overdue", message: `${house} has an overdue utility bill. Once it's cleared, this offer unlocks.` };
+    return { allowed: false, code: "utilities_overdue", message: `${house} has an overdue utility bill, so this offer isn't available yet. ${payThen}` };
   }
-  return { allowed: false, code: "not_a_tenant", message: `This offer is for ${buildingName} tenants. Your M-PESA number isn't on a ${buildingName} tenancy.` };
+  if (standing.reason === "deposit_due") {
+    return { allowed: false, code: "deposit_due", message: `${house}'s deposit isn't fully paid, so this offer isn't available yet. ${payThen}` };
+  }
+  return { allowed: false, code: "not_a_tenant", message: `This offer is for ${buildingName} tenants, and this phone's M-PESA number isn't on a ${buildingName} tenancy. Renting here with another number? In the CAPTYN Housing app, tap Get free WiFi, then enter the code here.` };
 }

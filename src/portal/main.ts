@@ -2945,16 +2945,17 @@ async function claimTenantsOnlyPromo(promo, { move = false } = {}): Promise<bool
         showError(payload.error, { action: { label: "Enter a code", run: openDeviceCodeForm } });
         return false;
       }
-      if (["rent_overdue", "utilities_overdue", "housing_unavailable"].includes(payload.code) && payload.error) {
-        showError(payload.error, {
-          action: {
-            label: "Check again",
-            run: () => {
-              clearError();
-              void claimTenantsOnlyPromo(promo);
-            }
-          }
-        });
+      // Not a tenant on this number: a Housing app code links the right one.
+      if (payload.code === "not_a_tenant" && payload.error) {
+        showError(payload.error, { action: { label: "Enter a code", run: openDeviceCodeForm } });
+        return false;
+      }
+      // Something owed (rent, utilities, deposit) or Housing didn't answer:
+      // say why, and Check again asks afresh once it's paid. Any other
+      // refusal still shows its reason -- never a silent no.
+      if (payload.error) {
+        const retry = ["rent_overdue", "utilities_overdue", "deposit_due", "housing_unavailable"].includes(payload.code);
+        showError(payload.error, retry ? { action: { label: "Check again", run: () => { clearError(); void claimTenantsOnlyPromo(promo); } } } : {});
       }
       return false;
     }

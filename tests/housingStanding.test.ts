@@ -21,6 +21,17 @@ test("overdue rent and overdue utilities name the house, never an amount", () =>
   assert.equal(utilities.allowed === false && utilities.code, "utilities_overdue");
 });
 
+test("an unpaid deposit is refused with its reason and what to do, no amount", () => {
+  const gate = promoGateResult(VI, "254712345678", { eligible: false, reason: "deposit_due", houseNumber: "4" });
+  assert.equal(gate.allowed === false && gate.code, "deposit_due");
+  assert.ok(gate.allowed === false && gate.message.includes("House 4's deposit") && gate.message.includes("CAPTYN Housing app") && !/ksh|\d{3,}/i.test(gate.message));
+});
+
+test("a number that isn't on a tenancy is told how to link the right one", () => {
+  const gate = promoGateResult(VI, "254712345678", { eligible: false, reason: "not_a_tenant" });
+  assert.ok(gate.allowed === false && gate.code === "not_a_tenant" && gate.message.includes("Get free WiFi"));
+});
+
 test("Housing unreachable is said plainly, not treated as a refusal or a pass", () => {
   const gate = promoGateResult(VI, "254712345678", null, true);
   assert.equal(gate.allowed === false && gate.code, "housing_unavailable");
