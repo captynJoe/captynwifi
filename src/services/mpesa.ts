@@ -159,6 +159,17 @@ let stkCooldownUntil = 0;
 let stkBackoffMs = 0;
 let stkNextSlot = 0;
 
+// M-PESA answers a status query with 4999 "still under processing" while it
+// hasn't settled the payment. Calling that a failure told customers "didn't
+// go through" and invited a second payment while the first could still
+// complete (7 times in the week to 30 Nov 2026). Wait for up to 10 minutes;
+// only then is it given up on (and still re-checked for a day after).
+export const STK_STILL_PROCESSING = 4999;
+export const STK_PROCESSING_WAIT_MS = 10 * 60 * 1000;
+export function stkQueryKeepsWaiting(resultCode: number, ageMs: number) {
+  return resultCode === STK_STILL_PROCESSING && ageMs < STK_PROCESSING_WAIT_MS;
+}
+
 export function nextStkBackoffMs(previousMs: number) {
   return Math.min(300_000, Math.max(30_000, previousMs * 2));
 }

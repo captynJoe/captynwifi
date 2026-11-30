@@ -43,3 +43,11 @@ test("M-PESA query back-off: 30 s on the first 429, doubling, capped at 5 minute
   assert.equal(nextStkBackoffMs(240_000), 300_000);
   assert.equal(nextStkBackoffMs(300_000), 300_000);
 });
+
+test("M-PESA 'still under processing' keeps the payment pending for up to 10 minutes", async () => {
+  const { stkQueryKeepsWaiting } = await import("../src/services/mpesa.js");
+  assert.equal(stkQueryKeepsWaiting(4999, 3 * 60 * 1000), true, "at 3 minutes: still waiting, not 'didn't go through'");
+  assert.equal(stkQueryKeepsWaiting(4999, 11 * 60 * 1000), false, "after 10 minutes it's given up on");
+  assert.equal(stkQueryKeepsWaiting(1032, 60 * 1000), false, "a cancelled prompt is final at once");
+  assert.equal(stkQueryKeepsWaiting(1037, 60 * 1000), false);
+});

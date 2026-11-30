@@ -193,6 +193,13 @@ async function expirePppoeAccounts() {
 }
 
 async function expireStalePaymentIntents() {
+  // A prompt M-PESA never accepted (no checkout reference) can't be answered
+  // or queried: close it after 3 minutes instead of leaving it "pending" for
+  // the full timeout.
+  const unsent = await prisma.wifiPaymentIntent.updateMany({
+    where: { status: "pending_confirmation", provider: "mpesa", providerReference: null, createdAt: { lt: new Date(Date.now() - 3 * 60 * 1000) } },
+    data: { status: "failed", rawPayload: { source: "not-sent", ResultDesc: "The M-PESA prompt couldn't be sent." } }
+  });
   const cutoff = new Date(Date.now() - config.mpesa.pendingTimeoutSeconds * 1000);
   const result = await prisma.wifiPaymentIntent.updateMany({
     where: {
@@ -205,7 +212,7 @@ async function expireStalePaymentIntents() {
     },
     data: { status: "failed" }
   });
-  return result.count;
+  return unsent.count + result.count;
 }
 
 async function applyPendingBatch() {

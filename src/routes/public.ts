@@ -5,7 +5,7 @@ import type { WifiCredit, WifiPaymentIntent, WifiPlan } from "@prisma/client";
 import { z } from "zod";
 import { config } from "../config.js";
 import { prisma } from "../prisma.js";
-import { MpesaThrottledError, formatDarajaMsisdn, getMpesaStatus, initiateWifiStkPush, isSuccessfulStkQuery, queryWifiStkPush } from "../services/mpesa.js";
+import { MpesaThrottledError, formatDarajaMsisdn, getMpesaStatus, initiateWifiStkPush, isSuccessfulStkQuery, queryWifiStkPush, stkQueryKeepsWaiting } from "../services/mpesa.js";
 import { buildRadiusProjection, createRadiusSecret, normalizeDeviceMac, normalizeWifiUsername } from "../services/radiusProjection.js";
 import { applyRadiusProjectionRows } from "../services/radiusSqlApply.js";
 import { startPendingVoucher } from "../services/voucherIssuance.js";
@@ -2587,6 +2587,8 @@ export async function reconcilePendingMpesaPayments(): Promise<{ queued: number;
       // Daraja's query endpoint can lag or fail, so do not discard that payment
       // based only on a contradictory/incomplete query response.
       if (isCallbackAwaitingMpesaVerification(intent.rawPayload)) continue;
+      // Still processing at M-PESA: keep the customer on "Check your phone".
+      if (intent.status === "pending_confirmation" && stkQueryKeepsWaiting(resultCode, now - intent.createdAt.getTime())) continue;
       const updated = await prisma.wifiPaymentIntent.updateMany({
         where: { id: intent.id, status: "pending_confirmation" },
         data: { status: "failed", rawPayload }
