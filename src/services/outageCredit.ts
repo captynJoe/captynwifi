@@ -690,3 +690,30 @@ export async function resumePausedEntitlements(prisma: PrismaClient): Promise<Re
     return { resumed, expired, totalCreditedSeconds };
   }, { maxWait: 10_000, timeout: 30_000 });
 }
+
+// How long the NETWORK was down, from the per-customer outage rows. Each row
+// ends when that customer reconnected, so one outage at 19:49 that was fixed
+// by 22:12 had rows ending at 07:50 and 09:03 the next morning (people who
+// were asleep) -- and analytics counted those as a 13-hour outage. Rows that
+// start within 10 minutes of each other are one outage; it ended when half
+// of its customers were back (the median), which ignores the stragglers and
+// the odd instant reconnect alike.
+export function networkOutageIntervals(rows: Array<{ outageStartedAt: Date; outageEndedAt: Date }>): Array<{ startedAt: Date; endedAt: Date; customers: number }> {
+  const GROUP_MS = 10 * 60 * 1000;
+  const sorted = rows
+    .filter((row) => row.outageEndedAt.getTime() > row.outageStartedAt.getTime())
+    .sort((a, b) => a.outageStartedAt.getTime() - b.outageStartedAt.getTime());
+  const groups: Array<typeof sorted> = [];
+  for (const row of sorted) {
+    const current = groups[groups.length - 1];
+    if (current && row.outageStartedAt.getTime() - current[0].outageStartedAt.getTime() <= GROUP_MS) current.push(row);
+    else groups.push([row]);
+  }
+  return groups.map((group) => {
+    const ends = group.map((row) => row.outageEndedAt.getTime()).sort((a, b) => a - b);
+    const mid = Math.floor(ends.length / 2);
+    const medianEnd = ends.length % 2 ? ends[mid] : Math.round((ends[mid - 1] + ends[mid]) / 2);
+    const startedAt = group[0].outageStartedAt;
+    return { startedAt, endedAt: new Date(Math.max(startedAt.getTime(), medianEnd)), customers: group.length };
+  });
+}

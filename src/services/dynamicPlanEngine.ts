@@ -55,11 +55,6 @@ function scalePrice(priceKsh: number, multiplier: number): number {
   return Math.max(1, Math.round(priceKsh * multiplier));
 }
 
-function scaleDuration(durationSeconds: number, multiplier: number): number {
-  const scaled = Math.round((durationSeconds * multiplier) / 60) * 60;
-  return Math.max(300, scaled);
-}
-
 function scaleRateLimit(rateLimit: string | null, multiplier: number): string | null {
   const parsed = parseMikrotikRateLimit(rateLimit);
   if (!parsed) return rateLimit;
@@ -69,12 +64,6 @@ function scaleRateLimit(rateLimit: string | null, multiplier: number): string | 
   });
 }
 
-// Day-plus plans (daily/weekly/monthly) keep their advertised duration fixed
-// -- flexing a 30-day plan's duration by the same +/-25-35% multiplier used
-// for hourly plans produces nonsense like "900 hours" instead of "30 days".
-// Only price/speed flex for these; only sub-day plans flex duration too.
-const DURATION_SCALE_MAX_BASELINE_SECONDS = 86400;
-
 // Idle bandwidth is perishable -- unsold Mbps this evening can't be sold
 // tomorrow, so an hourly walk-up customer should feel the full swing of
 // current conditions. A 30-day customer is reserving a month of future
@@ -82,10 +71,9 @@ const DURATION_SCALE_MAX_BASELINE_SECONDS = 86400;
 // surging) their price by the same 30-35% as an hourly plan sells that
 // future capacity too cheaply (or breaks the predictability long-term
 // customers are actually paying for). Intensity scales how much of a
-// tier's full price/rate/duration swing actually applies, tapering toward
-// zero as the baseline commitment length grows. Duration bonuses are
-// already frozen entirely above 24h (see DURATION_SCALE_MAX_BASELINE_SECONDS);
-// intensity only tapers duration *within* the sub-24h range, toward that cutoff.
+// tier's full price/rate swing actually applies, tapering toward zero as the
+// baseline commitment length grows. (Duration never flexes: see
+// scaleBaselinePlan.)
 type DurationBucket = "FULL" | "STRONG" | "MILD" | "SMALL" | "MINIMAL";
 
 function durationBucketFor(baselineDurationSeconds: number): DurationBucket {
@@ -171,11 +159,13 @@ export function scaleBaselinePlan(baseline: BaselinePlan, tier: Tier): ScaledSpe
     intensity = BUCKET_INTENSITY[bucket];
   }
 
-  const durationMultiplier =
-    baseline.durationSeconds >= DURATION_SCALE_MAX_BASELINE_SECONDS ? 1 : dampen(multiplier.duration, intensity.duration);
+  // Hours never flex: every package's name states its hours ("5HR Pass"),
+  // and a quiet-hour 1.25x turned a 5HR Pass into 6h15m (Dec 2026) -- the
+  // card said one time and the package ran another. Price and speed carry
+  // the swing; duration stays exactly as named.
   return {
     name: baseline.name,
-    durationSeconds: scaleDuration(baseline.durationSeconds, durationMultiplier),
+    durationSeconds: baseline.durationSeconds,
     priceKsh: scalePrice(baseline.priceKsh, dampen(multiplier.price, intensity.price)),
     rateLimit: scaleRateLimit(baseline.rateLimit, dampen(multiplier.rate, intensity.rate)),
     category: baseline.category,

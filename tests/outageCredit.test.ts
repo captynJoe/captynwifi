@@ -198,3 +198,24 @@ test("a customer who never reconnects forfeits the remaining time when the windo
   const decision = decideResumeAction(pausedAt, null, now, RECONNECT_WINDOW_SECONDS);
   assert.deepEqual(decision, { type: "resume", creditedSeconds: 0, reconnectedAt: now });
 });
+
+test("analytics: one outage counts until the network was back, not until the last customer reconnected", async () => {
+  const { networkOutageIntervals } = await import("../src/services/outageCredit.js");
+  const at = (iso: string) => new Date(`${iso}+03:00`);
+  // 29 Nov 2026: outage from 19:49; most were back by 22:12, sleepers reconnected next morning.
+  const rows = [
+    ["2026-11-29T19:49:00", "2026-11-29T19:50:00"],
+    ["2026-11-29T19:49:00", "2026-11-29T22:12:00"],
+    ["2026-11-29T19:49:00", "2026-11-29T22:12:00"],
+    ["2026-11-29T19:50:00", "2026-11-29T22:12:00"],
+    ["2026-11-29T19:49:00", "2026-11-29T22:31:00"],
+    ["2026-11-29T19:49:00", "2026-11-30T07:50:00"],
+    ["2026-11-29T19:49:00", "2026-11-30T09:03:00"]
+  ].map(([s, e]) => ({ outageStartedAt: at(s), outageEndedAt: at(e) }));
+  const [outage, ...rest] = networkOutageIntervals(rows);
+  assert.equal(rest.length, 0, "one outage, not seven");
+  assert.equal(outage.customers, 7);
+  assert.equal(outage.endedAt.toISOString(), at("2026-11-29T22:12:00").toISOString(), "back when half were back");
+  const separate = networkOutageIntervals([...rows, { outageStartedAt: at("2026-11-30T12:00:00"), outageEndedAt: at("2026-11-30T12:05:00") }]);
+  assert.equal(separate.length, 2, "a later outage is its own");
+});

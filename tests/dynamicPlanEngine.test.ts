@@ -46,12 +46,12 @@ test("GREEN tier reproduces the baseline exactly", () => {
   assert.equal(spec.enabled, true);
 });
 
-test("QUIET tier: everyday-family plans get a duration bonus and modest speed lift, price stays put", () => {
+test("QUIET tier: everyday-family plans get a modest speed lift; price and hours stay put", () => {
   // "Cruise Hour" classifies as the everyday family (no gulfstream/highspeed/
-  // flash/epl keyword) -- duration is primary, speed gets only a small lift.
+  // flash/epl keyword). Hours never flex: the name states them.
   const spec = scaleBaselinePlan(baseline, "QUIET");
   assert.equal(spec.priceKsh, baseline.priceKsh, "price should stay locked at baseline");
-  assert.ok(spec.durationSeconds > baseline.durationSeconds, "duration should get the bonus");
+  assert.equal(spec.durationSeconds, baseline.durationSeconds, "an hour package is an hour");
   assert.equal(spec.rateLimit, "8M/14M", "speed should get the modest QUIET lift");
 });
 
@@ -130,7 +130,7 @@ test("everyday family keeps price locked in QUIET while duration leads and speed
   const quiet = scaleBaselinePlan(threeHrGo, "QUIET");
   assert.equal(quiet.priceKsh, 10, "QUIET: price locked");
   assert.equal(quiet.rateLimit, "6M/4M", "QUIET: speed gets the modest secondary lift");
-  assert.ok(quiet.durationSeconds > 10800, "QUIET: duration is the active axis");
+  assert.equal(quiet.durationSeconds, 10800, "QUIET: a 3 HR package stays 3 hours");
 
   const red = scaleBaselinePlan(threeHrGo, "RED");
   assert.equal(red.durationSeconds, 10800, "RED: duration locked");
@@ -153,9 +153,11 @@ test("Gulfstream: price and duration are frozen, speed swings harder than a norm
   assert.ok(gulfDownload > everydayDownload, "Gulfstream's speed swing should exceed everyday's modest speed lift");
 });
 
-test("sub-day baselines still flex duration as before", () => {
-  const spec = scaleBaselinePlan(baseline, "QUIET");
-  assert.notEqual(spec.durationSeconds, baseline.durationSeconds);
+test("hours never flex in any tier: a 5HR Pass is 5 hours, quiet or busy", () => {
+  const fiveHr = { ...baseline, name: "5HR Pass", durationSeconds: 18000, priceKsh: 18, rateLimit: "5M/7M" };
+  for (const tier of ["QUIET", "GREEN", "YELLOW", "RED", "CRITICAL"] as const) {
+    assert.equal(scaleBaselinePlan(fiveHr, tier).durationSeconds, 18000, tier);
+  }
 });
 
 test("price never scales to zero or below, even for a very cheap baseline", () => {
@@ -165,10 +167,9 @@ test("price never scales to zero or below, even for a very cheap baseline", () =
   assert.ok(spec.priceKsh >= 1);
 });
 
-test("duration never scales below the 5 minute floor", () => {
+test("a 10 minute package stays 10 minutes when busy", () => {
   const short = { ...baseline, durationSeconds: 600 };
-  const spec = scaleBaselinePlan(short, "RED");
-  assert.ok(spec.durationSeconds >= 300);
+  assert.equal(scaleBaselinePlan(short, "RED").durationSeconds, 600);
 });
 
 test("name, category, and device limit pass through unscaled", () => {
