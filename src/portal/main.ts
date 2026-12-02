@@ -1075,6 +1075,9 @@ function showPaymentModal(kind, title, message) {
   paymentModalAddBtn.classList.toggle("hidden", kind !== "add-device");
   paymentModalRetryBtn.classList.toggle("hidden", kind !== "bad" && kind !== "welcome-used");
   paymentModalRetryBtn.textContent = kind === "welcome-used" ? "Browse packages →" : "Try Again";
+  // A countdown from an earlier failure never carries into a new message.
+  if (resendTimer) { clearInterval(resendTimer); resendTimer = null; }
+  paymentModalRetryBtn.disabled = false;
 }
 function hidePaymentModal() {
   paymentModal.classList.add("hidden");
@@ -2266,9 +2269,11 @@ async function pollPayment() {
     payButton.textContent = paymentActionLabel();
     const failureMessage = payment.failureReason || "No answer from M-PESA. Send the prompt again.";
     resendFailedPayment = payment.failureResendable !== false;
-    setConnectState(paymentStatus, null, "failed", failureMessage);
-    showPaymentModal("bad", "Payment didn't go through", failureMessage);
-    if (resendFailedPayment) paymentModalRetryBtn.textContent = "Send again";
+    const wait = Number(payment.retryAfterSeconds || 0);
+    const message = wait > 0 ? `${failureMessage} Close the M-PESA pop-up if it's still on your phone.` : failureMessage;
+    setConnectState(paymentStatus, null, "failed", message);
+    showPaymentModal("bad", "Payment didn't go through", message);
+    if (resendFailedPayment) holdResendFor(wait);
   }
 
   if (payment.entitlement) {
@@ -2395,6 +2400,14 @@ async function requestStkPayment(plan, normalizedPhone: string, addToPackage = f
       packageUpgradeBtn.click();
       return;
     }
+    if (response.status === 429 && payload.code === "MPESA_PROMPT_SETTLING") {
+      resendFailedPayment = true;
+      payButton.disabled = false;
+      payButton.textContent = paymentActionLabel();
+      showPaymentModal("bad", "Almost ready to send", payload.error);
+      holdResendFor(Number(payload.retryAfterSeconds || 0));
+      return;
+    }
     if (!response.ok) throw new Error(payload.error || "Unable to start M-PESA payment.");
     trackFunnel("payment_prompt_started", plan.id);
     addingDevice = addToPackage;
@@ -2471,6 +2484,27 @@ paymentModalCancelBtn.addEventListener("click", () => {
     phoneInput.focus();
   }
 });
+// After an unanswered prompt the phone keeps the M-PESA session open for a
+// bit; a prompt sent into it fails at once ("DS timeout"). Send again waits
+// it out, counting down, instead of failing a second and third time.
+let resendTimer: number | null = null;
+function holdResendFor(seconds: number) {
+  if (resendTimer) clearInterval(resendTimer);
+  resendTimer = null;
+  let left = Math.max(0, Math.ceil(seconds));
+  const render = () => {
+    paymentModalRetryBtn.disabled = left > 0;
+    paymentModalRetryBtn.textContent = left > 0 ? `Send again in ${left}s` : "Send again";
+  };
+  render();
+  if (left <= 0) return;
+  resendTimer = window.setInterval(() => {
+    left -= 1;
+    render();
+    if (left <= 0 && resendTimer) { clearInterval(resendTimer); resendTimer = null; }
+  }, 1000);
+}
+
 paymentModalRetryBtn.addEventListener("click", () => {
   const resend = resendFailedPayment;
   resendFailedPayment = false;

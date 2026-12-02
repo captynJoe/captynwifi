@@ -51,3 +51,17 @@ test("M-PESA 'still under processing' keeps the payment pending for up to 10 min
   assert.equal(stkQueryKeepsWaiting(1032, 60 * 1000), false, "a cancelled prompt is final at once");
   assert.equal(stkQueryKeepsWaiting(1037, 60 * 1000), false);
 });
+
+test("Send again waits until 90 s after an unanswered prompt; a cancelled one can go at once", async () => {
+  const { stkRetryWaitSeconds } = await import("../src/services/mpesa.js");
+  const now = new Date("2026-12-02T07:25:00Z");
+  const ago = (s: number) => new Date(now.getTime() - s * 1000);
+  assert.equal(stkRetryWaitSeconds({ createdAt: ago(30), status: "failed", code: 1038 }, now), 60, "no reply after 30 s: wait the rest of 90 s");
+  assert.equal(stkRetryWaitSeconds({ createdAt: ago(10), status: "failed", code: 1037 }, now), 80, "SIM still busy");
+  assert.equal(stkRetryWaitSeconds({ createdAt: ago(20), status: "pending_confirmation", code: null }, now), 70, "the last prompt is still on the phone");
+  assert.equal(stkRetryWaitSeconds({ createdAt: ago(20), status: "failed", code: 1032 }, now), 0, "cancelled: session closed");
+  assert.equal(stkRetryWaitSeconds({ createdAt: ago(20), status: "failed", code: 2001 }, now), 0, "wrong PIN: resend now");
+  assert.equal(stkRetryWaitSeconds({ createdAt: ago(95), status: "failed", code: 1038 }, now), 0, "90 s passed");
+  assert.equal(stkRetryWaitSeconds({ createdAt: ago(20), status: "activated", code: null }, now), 0);
+  assert.equal(stkRetryWaitSeconds(null, now), 0);
+});

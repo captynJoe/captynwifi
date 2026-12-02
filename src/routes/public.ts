@@ -5,7 +5,7 @@ import type { WifiCredit, WifiPaymentIntent, WifiPlan } from "@prisma/client";
 import { z } from "zod";
 import { config } from "../config.js";
 import { prisma } from "../prisma.js";
-import { MpesaThrottledError, formatDarajaMsisdn, getMpesaStatus, initiateWifiStkPush, isSuccessfulStkQuery, queryWifiStkPush, stkQueryKeepsWaiting } from "../services/mpesa.js";
+import { MpesaThrottledError, formatDarajaMsisdn, getMpesaStatus, initiateWifiStkPush, isSuccessfulStkQuery, queryWifiStkPush, stkQueryKeepsWaiting, stkRetryWaitSeconds, STK_PROMPT_SETTLE_MS } from "../services/mpesa.js";
 import { buildRadiusProjection, createRadiusSecret, normalizeDeviceMac, normalizeWifiUsername } from "../services/radiusProjection.js";
 import { applyRadiusProjectionRows } from "../services/radiusSqlApply.js";
 import { startPendingVoucher } from "../services/voucherIssuance.js";
@@ -240,6 +240,23 @@ function mpesaFailureCode(rawPayload: unknown): number | null {
   if (!callback || callback.ResultCode === undefined || callback.ResultCode === null) return null;
   const code = Number(callback.ResultCode);
   return Number.isFinite(code) && code !== 0 ? code : null;
+}
+
+// Seconds until this phone can be sent another prompt (see stkRetryWaitSeconds).
+async function promptSettlingSeconds(phone: string) {
+  const last = await prisma.wifiPaymentIntent.findFirst({
+    where: { customerPhone: phone, provider: "mpesa", createdAt: { gt: new Date(Date.now() - STK_PROMPT_SETTLE_MS) } },
+    orderBy: { createdAt: "desc" },
+    select: { createdAt: true, status: true, rawPayload: true }
+  });
+  return last ? stkRetryWaitSeconds({ createdAt: last.createdAt, status: last.status, code: mpesaFailureCode(last.rawPayload) }) : 0;
+}
+function promptSettlingBody(seconds: number) {
+  return {
+    error: `Close the M-PESA pop-up on your phone if it's still open. You can send the prompt again in ${seconds} seconds.`,
+    code: "MPESA_PROMPT_SETTLING",
+    retryAfterSeconds: seconds
+  };
 }
 
 function mpesaFailureReason(rawPayload: unknown): string | null {
@@ -1143,7 +1160,10 @@ publicRouter.get("/payments/:id", async (req, res, next) => {
         pppoeExpired: Boolean(intent.pppoeSubscription && intent.pppoeSubscription.account.expiresAt <= new Date()),
         extended: intent.accessType !== "pppoe" && !intent.entitlement && Boolean(entitlement),
         failureReason: intent.status === "failed" ? mpesaFailureReason(intent.rawPayload) : null,
-        failureResendable: intent.status === "failed" ? mpesaFailureResendable(intent.rawPayload) : null
+        failureResendable: intent.status === "failed" ? mpesaFailureResendable(intent.rawPayload) : null,
+        retryAfterSeconds: intent.status === "failed"
+          ? stkRetryWaitSeconds({ createdAt: intent.createdAt, status: intent.status, code: mpesaFailureCode(intent.rawPayload) })
+          : 0
       })
     });
   } catch (error) {
@@ -1578,6 +1598,8 @@ publicRouter.post("/payments/mpesa/stk", publicPaymentIpLimit, async (req, res, 
 
     const mpesa = getMpesaStatus();
     if (!mpesa.configured) return res.status(503).json({ error: "M-PESA is not configured for WiFi payments." });
+    const settling = await promptSettlingSeconds(phone);
+    if (settling > 0) return res.status(429).json(promptSettlingBody(settling));
 
     if (parsed.accessType !== "pppoe" && plan.pppoeEnabled) return res.status(400).json({ error: "Choose this plan from the PPPoE router checkout." });
 
@@ -1784,6 +1806,8 @@ publicRouter.post("/payments/mpesa/package-upgrade", publicPaymentIpLimit, async
     const parsed = packageUpgradeStkSchema.parse(req.body);
     const phone = formatDarajaMsisdn(parsed.phone);
     if (!phone) return res.status(400).json({ error: "Enter a valid Safaricom phone number." });
+    const settling = await promptSettlingSeconds(phone);
+    if (settling > 0) return res.status(429).json(promptSettlingBody(settling));
     const entitlement = await authenticateEntitlementOwner(parsed.username, parsed.password);
     if (!entitlement || entitlement.packageUpgradedAt || entitlement.expiresAt <= new Date() || entitlement.outagePausedAt || entitlement.promoPausedAt) return res.status(409).json({ error: "This package can only be upgraded once before its next renewal." });
     const pending = await prisma.wifiPaymentIntent.findFirst({ where: { OR: [{ targetEntitlementId: entitlement.id, purpose: { in: ["package_upgrade", "add_device"] } }, { customerPhone: entitlement.customerPhone, purpose: "purchase" }], status: { in: ["pending_confirmation", "confirmed", "paid_pending_activation"] } }, select: { id: true } });
@@ -1856,6 +1880,8 @@ publicRouter.post("/payments/mpesa/add-device", publicPaymentIpLimit, async (req
     const parsed = addDeviceStkSchema.parse(req.body);
     const phone = formatDarajaMsisdn(parsed.phone);
     if (!phone) return res.status(400).json({ error: "Enter a valid Safaricom phone number." });
+    const settling = await promptSettlingSeconds(phone);
+    if (settling > 0) return res.status(429).json(promptSettlingBody(settling));
     const entitlement = await authenticateEntitlementOwner(parsed.username, parsed.password);
     if (!entitlement) return res.status(404).json({ error: "No matching active access record" });
     if (entitlement.packageUpgradedAt) return res.status(409).json({ error: "This package has already been upgraded for the current term." });

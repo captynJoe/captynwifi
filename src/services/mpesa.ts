@@ -170,6 +170,22 @@ export function stkQueryKeepsWaiting(resultCode: number, ageMs: number) {
   return resultCode === STK_STILL_PROCESSING && ageMs < STK_PROCESSING_WAIT_MS;
 }
 
+// A prompt the customer didn't answer (1038), or one that found the SIM still
+// busy (1037, 17, 4999...), leaves the M-PESA session open on the phone for
+// a while; a new prompt sent into it fails at once. In the week to 2 Dec
+// 2026, resends within 45 s of the last prompt paid 27% of the time, after
+// 90 s 73%. So those wait until 90 s after the last prompt. A cancelled
+// prompt, wrong PIN or low balance closed the session: resend at once.
+export const STK_PROMPT_SETTLE_MS = 90_000;
+const SETTLING_FAILURES = new Set([17, 1025, 1037, 1038, 4999, 9999]);
+export function stkRetryWaitSeconds(last: { createdAt: Date; status: string; code: number | null } | null, now = new Date()) {
+  if (!last) return 0;
+  const waitMs = last.createdAt.getTime() + STK_PROMPT_SETTLE_MS - now.getTime();
+  if (waitMs <= 0) return 0;
+  const settling = last.status === "pending_confirmation" || (last.status === "failed" && last.code !== null && SETTLING_FAILURES.has(last.code));
+  return settling ? Math.ceil(waitMs / 1000) : 0;
+}
+
 export function nextStkBackoffMs(previousMs: number) {
   return Math.min(300_000, Math.max(30_000, previousMs * 2));
 }
