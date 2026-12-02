@@ -28,7 +28,7 @@ import { DYNAMIC_PLAN_SOURCE, refreshMirrorForBaseline } from "../services/dynam
 import { ensureConnectCode } from "../services/connectCode.js";
 import { deviceCap } from "../services/deviceLedger.js";
 import { CREDIT_REASONS, availableCreditSeconds, grantWifiCredit } from "../services/credits.js";
-import { activatePppoePayment, publicPppoeAccount } from "../services/pppoe.js";
+import { activatePppoePayment, extendPppoeAccount, publicPppoeAccount } from "../services/pppoe.js";
 import { traceClient } from "../services/clientTrace.js";
 
 export const adminRouter = Router();
@@ -1266,7 +1266,18 @@ adminRouter.get("/pppoe-accounts", async (_req, res, next) => {
         _count: { select: { subscriptions: true } }
       }
     });
-    return sendData(res, accounts.map(({ cleartextSecret: _secret, ...account }) => account));
+    // Days added for lost service, so the table shows what each one was given.
+    const extensions = await prisma.wifiAuditEvent.findMany({
+      where: { action: "pppoe.extended", target: { in: accounts.map((account) => account.id) } },
+      orderBy: { createdAt: "desc" },
+      select: { target: true, detail: true, createdAt: true, actorName: true }
+    });
+    const added = new Map<string, Array<{ days: number; reason: string; at: Date; by: string | null }>>();
+    for (const event of extensions) {
+      const detail = (event.detail ?? {}) as { days?: number; reason?: string };
+      added.set(event.target, [...(added.get(event.target) ?? []), { days: Number(detail.days ?? 0), reason: String(detail.reason ?? ""), at: event.createdAt, by: event.actorName }]);
+    }
+    return sendData(res, accounts.map(({ cleartextSecret: _secret, ...account }) => ({ ...account, extensions: added.get(account.id) ?? [] })));
   } catch (error) {
     return next(error);
   }
@@ -1315,6 +1326,34 @@ adminRouter.post("/pppoe-accounts/cash", async (req, res, next) => {
       paymentIntentId: result.intent.id,
       account: publicPppoeAccount(result.account, plan.name)
     });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// Make up for days a PPPoE customer lost to failures within their month.
+const pppoeExtendSchema = z.object({
+  days: z.coerce.number().int().min(1).max(14),
+  reason: z.string().trim().min(3).max(200)
+});
+
+adminRouter.post("/pppoe-accounts/:id/extend", async (req, res, next) => {
+  try {
+    const input = pppoeExtendSchema.parse(req.body);
+    const result = await prisma.$transaction((tx) => extendPppoeAccount(tx, req.params.id, input.days));
+    if (!result) return res.status(404).json({ error: "PPPoE account not found" });
+    const actor = adminActor(req);
+    await prisma.wifiAuditEvent.create({
+      data: {
+        actorId: actor.id,
+        actorName: actor.name,
+        action: "pppoe.extended",
+        target: result.account.id,
+        detail: { days: input.days, reason: input.reason, phone: result.account.customerPhone, from: result.previousExpiresAt.toISOString(), to: result.account.expiresAt.toISOString() }
+      }
+    });
+    const { cleartextSecret: _secret, ...account } = result.account;
+    return sendData(res, account);
   } catch (error) {
     return next(error);
   }

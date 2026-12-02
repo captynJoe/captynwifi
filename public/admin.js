@@ -1674,9 +1674,10 @@ function renderAll() {
     `${escapeHtml(account.plan?.name)} · ${fmtMoney(account.plan?.priceKsh)}`,
     status(account.status === "active" && new Date(account.expiresAt).getTime() <= Date.now() ? "expired" : account.status),
     fmtDate(account.startsAt),
-    fmtDate(account.expiresAt),
-    escapeHtml(account._count?.subscriptions ?? 0)
-  ], 8);
+    `${fmtDate(account.expiresAt)}${pppoeAddedPill(account.extensions)}`,
+    escapeHtml(account._count?.subscriptions ?? 0),
+    `<button class="secondary compact-btn" type="button" data-pppoe-extend="${escapeHtml(account.id)}">Add days</button>`
+  ], 9);
 
   renderRows("sites", state.cache.sites || [], (item) => [
     escapeHtml(item.name),
@@ -2739,5 +2740,61 @@ document.getElementById("isp-probe-run")?.addEventListener("click", async (event
     setInlineStatus(status, error instanceof Error ? error.message : "Test failed", "bad");
   } finally {
     button.disabled = false;
+  }
+});
+
+// ---------- PPPoE: add days for lost service ----------
+function pppoeAddedPill(extensions) {
+  const list = Array.isArray(extensions) ? extensions : [];
+  const days = list.reduce((sum, item) => sum + Number(item.days || 0), 0);
+  if (!days) return "";
+  const detail = list.map((item) => `+${item.days}d ${fmtDate(item.at)}${item.by ? ` (${item.by})` : ""}: ${item.reason}`).join("\n");
+  return ` <em class="trend-pill positive" title="${escapeHtml(detail)}">+${days}d added</em>`;
+}
+const pppoeExtendDialog = document.getElementById("pppoe-extend-dialog");
+let pppoeExtendAccount = null;
+function renderPppoeExtendPreview() {
+  if (!pppoeExtendAccount) return;
+  const days = Number(document.getElementById("pppoe-extend-days").value || 0);
+  const expires = new Date(pppoeExtendAccount.expiresAt).getTime();
+  const base = Math.max(expires, Date.now());
+  const ended = expires <= Date.now();
+  document.getElementById("pppoe-extend-new").textContent = `${ended ? "Reopens until" : "New end"}: ${fmtDate(new Date(base + days * 86400000))}`;
+}
+document.getElementById("pppoe-accounts-body")?.addEventListener("click", (event) => {
+  const button = event.target instanceof Element ? event.target.closest("[data-pppoe-extend]") : null;
+  if (!button || !pppoeExtendDialog) return;
+  pppoeExtendAccount = (state.cache.pppoeAccounts || []).find((account) => account.id === button.getAttribute("data-pppoe-extend")) || null;
+  if (!pppoeExtendAccount) return;
+  const ended = new Date(pppoeExtendAccount.expiresAt).getTime() <= Date.now();
+  document.getElementById("pppoe-extend-title").textContent = `Add days · ${pppoeExtendAccount.customerPhone}`;
+  document.getElementById("pppoe-extend-current").textContent = `${ended ? "Ended" : "Ends"} ${fmtDate(pppoeExtendAccount.expiresAt)}`;
+  document.getElementById("pppoe-extend-reason").value = "";
+  setInlineStatus(document.getElementById("pppoe-extend-status"), "");
+  renderPppoeExtendPreview();
+  pppoeExtendDialog.showModal();
+  document.getElementById("pppoe-extend-reason").focus();
+});
+document.getElementById("pppoe-extend-days")?.addEventListener("change", renderPppoeExtendPreview);
+document.getElementById("pppoe-extend-cancel")?.addEventListener("click", () => pppoeExtendDialog?.close());
+document.getElementById("pppoe-extend-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!pppoeExtendAccount) return;
+  const status = document.getElementById("pppoe-extend-status");
+  const save = document.getElementById("pppoe-extend-save");
+  save.disabled = true;
+  setInlineStatus(status, "Adding");
+  try {
+    await writeApi(adminApi(`/pppoe-accounts/${encodeURIComponent(pppoeExtendAccount.id)}/extend`), "POST", {
+      days: Number(document.getElementById("pppoe-extend-days").value),
+      reason: document.getElementById("pppoe-extend-reason").value.trim()
+    });
+    state.cache.pppoeAccounts = await api(endpoints.pppoeAccounts);
+    renderAll();
+    pppoeExtendDialog.close();
+  } catch (error) {
+    setInlineStatus(status, error instanceof Error ? error.message : "Failed", "bad");
+  } finally {
+    save.disabled = false;
   }
 });

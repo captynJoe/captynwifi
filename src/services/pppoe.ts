@@ -7,6 +7,49 @@ const MIN_MONTH_SECONDS = 28 * 24 * 60 * 60;
 
 type PaymentWithPlan = Prisma.WifiPaymentIntentGetPayload<{ include: { plan: true; site: true } }>;
 
+// The router login for a PPPoE account, valid until its expiresAt.
+async function applyPppoeRadius(
+  tx: Prisma.TransactionClient,
+  account: { id: string; username: string; cleartextSecret: string; rateLimit: string | null; expiresAt: Date },
+  now: Date
+) {
+  const seconds = Math.max(60, Math.ceil((account.expiresAt.getTime() - now.getTime()) / 1000));
+  const checkItems = [
+    { attribute: "User-Name", op: ":=", value: account.username },
+    { attribute: "Cleartext-Password", op: ":=", value: account.cleartextSecret },
+    { attribute: "Simultaneous-Use", op: ":=", value: 1 }
+  ];
+  const replyItems = [
+    ...(account.rateLimit ? [{ attribute: "Mikrotik-Rate-Limit", op: ":=", value: account.rateLimit }] : []),
+    { attribute: "Session-Timeout", op: ":=", value: seconds },
+    { attribute: "Acct-Interim-Interval", op: ":=", value: config.defaultAcctInterimSeconds },
+    { attribute: "Service-Type", op: ":=", value: "Framed-User" },
+    { attribute: "Framed-Protocol", op: ":=", value: "PPP" },
+    { attribute: "Class", op: ":=", value: `pppoe:${account.id}` }
+  ];
+  await applyRadiusProjectionRows(tx, account.username, checkItems, replyItems);
+}
+
+// Days added to make up for service failures within the subscription. Still
+// running: the end date moves out by that many days. Already ended (the
+// failure ate the last days): it reopens for that many days from now.
+export function pppoeExtendedExpiry(expiresAt: Date, days: number, now = new Date()): Date {
+  const base = expiresAt > now ? expiresAt : now;
+  return new Date(base.getTime() + days * 24 * 60 * 60 * 1000);
+}
+
+export async function extendPppoeAccount(tx: Prisma.TransactionClient, accountId: string, days: number, now = new Date()) {
+  const found = await tx.wifiPppoeAccount.findUnique({ where: { id: accountId } });
+  if (!found) return null;
+  // Same lock as a renewal, so an extension and a payment can't overwrite each other.
+  await tx.$queryRaw(Prisma.sql`SELECT 1 FROM pg_advisory_xact_lock(hashtext(${`pppoe:${found.siteId}:${found.customerPhone}`}))`);
+  const account = await tx.wifiPppoeAccount.findUniqueOrThrow({ where: { id: accountId } });
+  const expiresAt = pppoeExtendedExpiry(account.expiresAt, days, now);
+  const updated = await tx.wifiPppoeAccount.update({ where: { id: account.id }, data: { status: "active", expiresAt } });
+  await applyPppoeRadius(tx, updated, now);
+  return { previousExpiresAt: account.expiresAt, account: updated };
+}
+
 export async function activatePppoePayment(
   tx: Prisma.TransactionClient,
   payment: PaymentWithPlan,
@@ -64,21 +107,7 @@ export async function activatePppoePayment(
         }
       });
 
-  const seconds = Math.max(60, Math.ceil((expiresAt.getTime() - confirmedAt.getTime()) / 1000));
-  const checkItems = [
-    { attribute: "User-Name", op: ":=", value: account.username },
-    { attribute: "Cleartext-Password", op: ":=", value: account.cleartextSecret },
-    { attribute: "Simultaneous-Use", op: ":=", value: 1 }
-  ];
-  const replyItems = [
-    ...(rateLimit ? [{ attribute: "Mikrotik-Rate-Limit", op: ":=", value: rateLimit }] : []),
-    { attribute: "Session-Timeout", op: ":=", value: seconds },
-    { attribute: "Acct-Interim-Interval", op: ":=", value: config.defaultAcctInterimSeconds },
-    { attribute: "Service-Type", op: ":=", value: "Framed-User" },
-    { attribute: "Framed-Protocol", op: ":=", value: "PPP" },
-    { attribute: "Class", op: ":=", value: `pppoe:${account.id}` }
-  ];
-  await applyRadiusProjectionRows(tx, account.username, checkItems, replyItems);
+  await applyPppoeRadius(tx, account, confirmedAt);
 
   const subscription = await tx.wifiPppoeSubscription.create({
     data: {

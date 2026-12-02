@@ -7,7 +7,7 @@
     <script src="theme.js?v=2026080402"></script>
     <link rel="icon" href="captyn-mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="theme.css?v=2026103102" />
-    <link rel="stylesheet" href="admin.css?v=2026112901" />
+    <link rel="stylesheet" href="admin.css?v=2026120202" />
   </head>
   <body>
     <header class="topbar">
@@ -320,8 +320,18 @@
             <div class="pppoe-section-head pppoe-table-head">
               <div><h2>Customer accounts</h2><p>Router login status and renewal history.</p></div>
             </div>
-            <div class="table-wrap access-scroll"><table><thead><tr><th>Phone</th><th>Router username</th><th>Area</th><th>Plan</th><th>Status</th><th>Started</th><th>Expires</th><th>Renewals</th></tr></thead><tbody id="pppoe-accounts-body"></tbody></table></div>
+            <div class="table-wrap access-scroll"><table><thead><tr><th>Phone</th><th>Router username</th><th>Area</th><th>Plan</th><th>Status</th><th>Started</th><th>Expires</th><th>Renewals</th><th></th></tr></thead><tbody id="pppoe-accounts-body"></tbody></table></div>
           </article>
+          <dialog id="pppoe-extend-dialog" class="admin-dialog">
+            <form id="pppoe-extend-form" method="dialog" class="admin-dialog-body">
+              <h3 id="pppoe-extend-title">Add days</h3>
+              <p id="pppoe-extend-current" class="muted"></p>
+              <label class="field" for="pppoe-extend-days"><span>Days</span><select id="pppoe-extend-days"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option><option>7</option><option>10</option><option>14</option></select></label>
+              <label class="field" for="pppoe-extend-reason"><span>Reason</span><input id="pppoe-extend-reason" type="text" maxlength="200" minlength="3" required placeholder="Line down 2–4 Dec" /></label>
+              <p id="pppoe-extend-new" class="pppoe-extend-new"></p>
+              <div class="admin-dialog-actions"><span id="pppoe-extend-status" class="inline-status"></span><button type="button" class="secondary" id="pppoe-extend-cancel">Cancel</button><button type="submit" id="pppoe-extend-save">Add days</button></div>
+            </form>
+          </dialog>
         </section>
 
         <section class="page-grid hidden" data-page-panel="capacity">
@@ -522,6 +532,6 @@
       </section>
     </main>
 
-    <script src="admin.js?v=2026112901" defer data-cfasync="false"></script>
+    <script src="admin.js?v=2026120202" defer data-cfasync="false"></script>
   </body>
 </html>
