@@ -2630,7 +2630,20 @@ async function loadAttention() {
   if (badge) badge.textContent = String(rows.length);
   panel.classList.toggle("hidden", !rows.length);
   count.textContent = rows.length ? `${rows.length} to resolve` : "";
-  list.innerHTML = rows.map((row) => `
+  list.innerHTML = rows.map((row) => row.kind === "double" ? `
+    <div class="attention-item" data-double-id="${escapeHtml(row.paymentIntentId)}">
+      <div class="attention-facts">
+        <strong>${escapeHtml(row.phone)} paid twice</strong>
+        <span>${escapeHtml(row.packageName)} · ${fmtMoney(row.amountKsh)} twice, ${escapeHtml(fmtDate(row.otherPaidAt))} and ${escapeHtml(fmtDate(row.paidAt))}</span>
+        <span>The second was added to the same package${row.packageEndsAt ? `, which now ends ${escapeHtml(fmtDate(row.packageEndsAt))}` : ""}.</span>
+      </div>
+      <div class="attention-actions">
+        <span class="inline-status" data-attention-status></span>
+        ${row.creditSeconds >= 300
+          ? `<button type="button" data-double-credit>Give back ${escapeHtml(formatHours(row.creditSeconds))} as credit</button>`
+          : `<span class="muted">Already used up: nothing left to give back</span>`}
+      </div>
+    </div>` : `
     <form class="attention-item" data-attention-id="${escapeHtml(row.paymentIntentId)}">
       <div class="attention-facts">
         <strong>${escapeHtml(row.phone)}</strong>
@@ -2668,6 +2681,23 @@ document.getElementById("attention-list")?.addEventListener("submit", async (eve
   } catch (error) {
     setInlineStatus(status, error instanceof Error ? error.message : "Failed", "bad");
     form.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+  }
+});
+
+document.getElementById("attention-list")?.addEventListener("click", async (event) => {
+  const give = event.target instanceof Element ? event.target.closest("[data-double-credit]") : null;
+  const item = give?.closest("[data-double-id]");
+  if (!give || !item) return;
+  const status = item.querySelector("[data-attention-status]");
+  give.disabled = true;
+  setInlineStatus(status, "Giving back");
+  try {
+    const result = await writeApi(adminApi(`/payments/${encodeURIComponent(item.dataset.doubleId)}/double-credit`), "POST", {});
+    setInlineStatus(status, `Credited ${result?.hours ?? ""} h`, "ok");
+    await loadAttention();
+  } catch (error) {
+    setInlineStatus(status, error instanceof Error ? error.message : "Failed", "bad");
+    give.disabled = false;
   }
 });
 

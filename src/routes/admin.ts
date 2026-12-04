@@ -12,6 +12,7 @@ import { config } from "../config.js";
 import { getMpesaStatus } from "../services/mpesa.js";
 import { buildRadiusProjection, normalizeDeviceMac, normalizeWifiUsername } from "../services/radiusProjection.js";
 import { applyRadiusProjectionRows, hasOtherActiveEntitlement } from "../services/radiusSqlApply.js";
+import { applyEntitlementRadius } from "../services/entitlementRadius.js";
 import { getRouterCapacityStatus, kickHotspotUser, probeRouterOutageHealth } from "../services/routeros.js";
 import { issueVoucher } from "../services/voucherIssuance.js";
 import { normalizeKenyaPhone } from "../lib/phone.js";
@@ -22,6 +23,7 @@ import { networkOutageIntervals } from "../services/outageCredit.js";
 import { lineSummaries, runIspProbe } from "../services/ispProbe.js";
 import { getFairShareLimit, routerSetupHealth } from "../services/routeros.js";
 import { closeUnappliedPayment, creditUnappliedPayment, listUnappliedPayments } from "../services/unappliedPayments.js";
+import { giveBackDoubleAsCredit, listDoublePayments } from "../services/doublePayments.js";
 import { getLoyaltySetting, monthStandings, pickLoyaltyRound, releaseLoyaltyRound, tierForRank } from "../services/loyalty.js";
 import { getSellerRewardSettings, sellerRewardsConfigured } from "../services/sellerRewards.js";
 import { DYNAMIC_PLAN_SOURCE, refreshMirrorForBaseline } from "../services/dynamicPlanEngine.js";
@@ -174,77 +176,6 @@ function pipelineItem(id: string, label: string, state: NetworkState, detail: st
   return { id, label, state, detail };
 }
 
-async function applyEntitlementRadius(
-  tx: Prisma.TransactionClient,
-  entitlement: {
-    id: string;
-    customerPhone: string;
-    username: string;
-    cleartextSecret: string;
-    deviceMac: string | null;
-    status: string;
-    expiresAt: Date;
-    rateLimit: string | null;
-    deviceLimit: number;
-    projection: { id: string } | null;
-  },
-  at = new Date()
-) {
-  const isActive = entitlement.status === "active" && entitlement.expiresAt > at;
-  if (!isActive) {
-    const keepRows = await hasOtherActiveEntitlement(tx, entitlement.username, entitlement.id, at);
-    if (!keepRows) {
-      await tx.$executeRaw`DELETE FROM radcheck WHERE username = ${entitlement.username}`;
-      await tx.$executeRaw`DELETE FROM radreply WHERE username = ${entitlement.username}`;
-    }
-    if (entitlement.projection) {
-      await tx.wifiRadiusProjection.update({
-        where: { id: entitlement.projection.id },
-        data: { status: "applied", lastError: null, appliedAt: at }
-      });
-    }
-    return entitlement.projection;
-  }
-
-  const durationSeconds = Math.max(60, Math.round((entitlement.expiresAt.getTime() - at.getTime()) / 1000));
-  const projection = buildRadiusProjection({
-    entitlementId: entitlement.id,
-    phone: entitlement.customerPhone,
-    username: entitlement.username,
-    password: entitlement.cleartextSecret,
-    deviceMac: entitlement.deviceMac,
-    expiresAt: entitlement.expiresAt,
-    durationSeconds,
-    rateLimit: entitlement.rateLimit,
-    deviceLimit: entitlement.deviceLimit
-  });
-
-  await applyRadiusProjectionRows(tx, projection.username, projection.checkItems, projection.replyItems);
-  if (entitlement.projection) {
-    return tx.wifiRadiusProjection.update({
-      where: { id: entitlement.projection.id },
-      data: {
-        username: projection.username,
-        checkItems: projection.checkItems,
-        replyItems: projection.replyItems,
-        status: "applied",
-        lastError: null,
-        appliedAt: at
-      }
-    });
-  }
-
-  return tx.wifiRadiusProjection.create({
-    data: {
-      entitlementId: entitlement.id,
-      username: projection.username,
-      checkItems: projection.checkItems,
-      replyItems: projection.replyItems,
-      status: "applied",
-      appliedAt: at
-    }
-  });
-}
 
 const NAIROBI_OFFSET_MS = 3 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -341,7 +272,23 @@ const adminActor = (req: { wifiAdminSession?: { sub?: string; name?: string | nu
 
 adminRouter.get("/payments/attention", async (_req, res, next) => {
   try {
-    return sendData(res, await listUnappliedPayments(prisma));
+    const [unapplied, doubles] = await Promise.all([listUnappliedPayments(prisma), listDoublePayments(prisma)]);
+    // Only doubles with time still left to give back: one whose stacked time
+    // is already used up has nothing to do.
+    return sendData(res, [...doubles.filter((row) => row.creditSeconds >= 300), ...unapplied]);
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// The same phone paid twice for the same package and the second was stacked
+// on: take that time back off the package (only what's still left) and give
+// it as a credit they can start whenever they like.
+adminRouter.post("/payments/:id/double-credit", async (req, res, next) => {
+  try {
+    const result = await giveBackDoubleAsCredit(prisma, req.params.id, { actor: adminActor(req), email: req.wifiAdminSession?.email ?? null });
+    if ("error" in result) return res.status(result.status).json({ error: result.error });
+    return sendData(res, result);
   } catch (error) {
     return next(error);
   }

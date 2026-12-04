@@ -1070,11 +1070,11 @@ function showPaymentModal(kind, title, message) {
   paymentModalIcon.textContent = kind === "welcome-used" ? "\u{1F62D}" : kind === "add-device" ? "\u{1F4F1}" : "";
   paymentModalTitle.textContent = title;
   paymentModalMessage.textContent = message || "";
-  paymentModalCancelBtn.classList.toggle("hidden", kind !== "connecting" && kind !== "add-device");
-  paymentModalCancelBtn.textContent = kind === "add-device" ? "Use another number" : "Cancel";
+  paymentModalCancelBtn.classList.toggle("hidden", kind !== "connecting" && kind !== "add-device" && kind !== "pending");
+  paymentModalCancelBtn.textContent = kind === "add-device" ? "Use another number" : kind === "pending" ? "Cancel it and pay again" : "Cancel";
   paymentModalAddBtn.classList.toggle("hidden", kind !== "add-device");
-  paymentModalRetryBtn.classList.toggle("hidden", kind !== "bad" && kind !== "welcome-used");
-  paymentModalRetryBtn.textContent = kind === "welcome-used" ? "Browse packages →" : "Try Again";
+  paymentModalRetryBtn.classList.toggle("hidden", kind !== "bad" && kind !== "welcome-used" && kind !== "pending");
+  paymentModalRetryBtn.textContent = kind === "welcome-used" ? "Browse packages →" : kind === "pending" ? "Keep waiting" : "Try Again";
   // A countdown from an earlier failure never carries into a new message.
   if (resendTimer) { clearInterval(resendTimer); resendTimer = null; }
   paymentModalRetryBtn.disabled = false;
@@ -2385,9 +2385,18 @@ async function requestStkPayment(plan, normalizedPhone: string, addToPackage = f
     const response = await fetch(api("/payments/mpesa/stk"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ planId: plan.id, phone: normalizedPhone, deviceMac: state.hotspot?.mac || undefined, deviceCount: checkoutDevices(plan), addToPackage: addToPackage || undefined, funnelSessionId })
+      body: JSON.stringify({ planId: plan.id, phone: normalizedPhone, deviceMac: state.hotspot?.mac || undefined, deviceCount: checkoutDevices(plan), addToPackage: addToPackage || undefined, funnelSessionId, cancelPendingId: cancelPendingOnNextPay || undefined })
     });
+    cancelPendingOnNextPay = null;
     const payload = await response.json().catch(() => ({}));
+    // An earlier payment from this number isn't confirmed yet: paying again
+    // now is how people ended up paying twice. Wait for it, or cancel it.
+    if (response.status === 409 && payload.code === "MPESA_PAYMENT_PENDING" && payload.pendingPaymentId) {
+      pendingPaymentChoice = String(payload.pendingPaymentId);
+      resetPayButton(plan);
+      showPaymentModal("pending", "Your last payment is still confirming", payload.error);
+      return;
+    }
     if (response.status === 409 && payload.code === "package_on_other_device") {
       offerAddToPackage(plan, normalizedPhone, payload);
       return;
@@ -2473,6 +2482,31 @@ paymentModalAddBtn.addEventListener("click", () => {
   requestStkPayment(plan, phone, true);
 });
 
+// Set by the 409 MPESA_PAYMENT_PENDING answer: the unconfirmed payment the
+// customer can keep waiting for or cancel.
+let pendingPaymentChoice: string | null = null;
+let cancelPendingOnNextPay: string | null = null;
+paymentModalCancelBtn.addEventListener("click", (event) => {
+  if (pendingPaymentChoice) {
+    // "Cancel it and pay again": the server stops waiting on it (if M-PESA
+    // still reports it paid later, it becomes a credit, not extra time).
+    event.stopImmediatePropagation();
+    cancelPendingOnNextPay = pendingPaymentChoice;
+    pendingPaymentChoice = null;
+    paymentForm.dispatchEvent(new Event("submit", { cancelable: true }));
+  }
+}, { capture: true });
+paymentModalRetryBtn.addEventListener("click", (event) => {
+  if (!pendingPaymentChoice) return;
+  // "Keep waiting": follow that payment as if it had just been sent.
+  event.stopImmediatePropagation();
+  state.paymentId = pendingPaymentChoice;
+  pendingPaymentChoice = null;
+  showPaymentModal("connecting", "Check your phone", waitingMessage());
+  if (state.pollTimer) clearInterval(state.pollTimer);
+  state.pollTimer = setInterval(pollPayment, 2500);
+  setTimeout(pollPayment, 500);
+}, { capture: true });
 paymentModalCancelBtn.addEventListener("click", () => {
   const chooseAnotherNumber = Boolean(pendingAddToPackage);
   pendingAddToPackage = null;

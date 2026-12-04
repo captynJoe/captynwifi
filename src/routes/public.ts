@@ -9,6 +9,7 @@ import { MpesaThrottledError, formatDarajaMsisdn, getMpesaStatus, initiateWifiSt
 import { buildRadiusProjection, createRadiusSecret, normalizeDeviceMac, normalizeWifiUsername } from "../services/radiusProjection.js";
 import { applyRadiusProjectionRows } from "../services/radiusSqlApply.js";
 import { startPendingVoucher } from "../services/voucherIssuance.js";
+import { cancelledPayload, creditLatePaidCancelled, isCancelledByCustomer } from "../services/doublePayments.js";
 import { packageEndedMessage } from "../services/packageEnded.js";
 import { PromoClaimError, assignHouseGrant, claimPromoGrant, getLivePromo, releaseMovedGrant } from "../services/promo.js";
 import { accountFromToken } from "../services/account.js";
@@ -143,7 +144,10 @@ const stkRequestSchema = z.object({
   deviceCount: z.coerce.number().int().min(1).max(MAX_DEVICES).optional(),
   // Confirms adding this device to the number's running package after the
   // 409 "package_on_other_device" answer below.
-  addToPackage: z.boolean().optional()
+  addToPackage: z.boolean().optional(),
+  // The customer chose "Cancel it and pay again" on the 409
+  // MPESA_PAYMENT_PENDING answer below.
+  cancelPendingId: z.string().optional()
 });
 
 const addDeviceStkSchema = z.object({
@@ -243,6 +247,43 @@ function mpesaFailureCode(rawPayload: unknown): number | null {
 }
 
 // Seconds until this phone can be sent another prompt (see stkRetryWaitSeconds).
+// A payment from this phone M-PESA hasn't confirmed yet. Until it is settled,
+// a new prompt isn't sent: the customer waits, or cancels it and pays again
+// (see doublePayments.ts -- a cancelled payment that later turns out paid
+// becomes a credit, never stacked time).
+async function unconfirmedPayment(phone: string) {
+  return prisma.wifiPaymentIntent.findFirst({
+    where: {
+      customerPhone: phone, provider: "mpesa", status: "pending_confirmation", providerReference: { not: null },
+      createdAt: { gt: new Date(Date.now() - config.mpesa.pendingTimeoutSeconds * 1000) }
+    },
+    orderBy: { createdAt: "desc" },
+    select: { id: true, amountKsh: true, createdAt: true, rawPayload: true }
+  });
+}
+// null = go ahead; otherwise the response to send.
+async function pendingPaymentGate(phone: string, cancelPendingId?: string): Promise<{ status: number; body: Record<string, unknown> } | null> {
+  const pending = await unconfirmedPayment(phone);
+  if (!pending) return null;
+  if (cancelPendingId !== pending.id) {
+    return {
+      status: 409,
+      body: {
+        code: "MPESA_PAYMENT_PENDING",
+        pendingPaymentId: pending.id,
+        error: `Your KSh ${pending.amountKsh} payment from ${Math.max(1, Math.round((Date.now() - pending.createdAt.getTime()) / 60000))} min ago is still being confirmed by M-PESA. Wait for it, or cancel it and pay again.`
+      }
+    };
+  }
+  await prisma.wifiPaymentIntent.updateMany({
+    where: { id: pending.id, status: "pending_confirmation" },
+    data: { status: "failed", rawPayload: cancelledPayload(pending.rawPayload) }
+  });
+  // The cancelled prompt may still be open on the phone: the usual wait.
+  const wait = Math.ceil((pending.createdAt.getTime() + STK_PROMPT_SETTLE_MS - Date.now()) / 1000);
+  return wait > 0 ? { status: 429, body: promptSettlingBody(wait) } : null;
+}
+
 async function promptSettlingSeconds(phone: string) {
   const last = await prisma.wifiPaymentIntent.findFirst({
     where: { customerPhone: phone, provider: "mpesa", createdAt: { gt: new Date(Date.now() - STK_PROMPT_SETTLE_MS) } },
@@ -1598,6 +1639,8 @@ publicRouter.post("/payments/mpesa/stk", publicPaymentIpLimit, async (req, res, 
 
     const mpesa = getMpesaStatus();
     if (!mpesa.configured) return res.status(503).json({ error: "M-PESA is not configured for WiFi payments." });
+    const gate = await pendingPaymentGate(phone, parsed.cancelPendingId);
+    if (gate) return res.status(gate.status).json(gate.body);
     const settling = await promptSettlingSeconds(phone);
     if (settling > 0) return res.status(429).json(promptSettlingBody(settling));
 
@@ -2041,6 +2084,15 @@ publicRouter.post("/payments/mpesa/callback", async (req, res, next) => {
     // first): activating again would extend a top-up's access twice.
     if (intent.status === "activated" || intent.status === "confirmed") {
       return res.json({ data: { accepted: true, matched: true, activated: intent.status === "activated", duplicate: true } });
+    }
+
+    // The customer cancelled this one and paid again; it went through after
+    // all. Credit it (claimable any time) instead of stacking it on.
+    if (isCancelledByCustomer(intent.rawPayload)) {
+      const credited = resultCode === 0
+        ? await creditLatePaidCancelled(prisma, intent.id, { receipt: typeof receipt === "string" ? receipt : null, source: "callback" })
+        : null;
+      return res.json({ data: { accepted: true, matched: true, activated: false, cancelledByCustomer: true, credited: Boolean(credited) } });
     }
 
     const expectedMerchantRequestId = rawPayloadMerchantRequestId(intent.rawPayload);
@@ -2589,6 +2641,10 @@ export async function reconcilePendingMpesaPayments(): Promise<{ queued: number;
     } as Prisma.InputJsonValue;
 
     if (isSuccessfulStkQuery(query, checkoutRequestId)) {
+      if (isCancelledByCustomer(intent.rawPayload)) {
+        if (await creditLatePaidCancelled(prisma, intent.id, { source: "stk-query" })) queued += 1;
+        continue;
+      }
       const confirmedAt = new Date();
       if (intent.status === "pending_confirmation" || intent.status === "failed") {
         const enqueued = await prisma.$transaction(async (tx) => {
