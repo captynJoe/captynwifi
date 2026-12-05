@@ -147,6 +147,14 @@ export function decideAccountingOutageAction(
 // remaining time is forfeited (credit 0, so the already-past expiry ends it).
 // It used to credit the whole window instead, quietly handing the
 // remaining time back a day later to someone who never came back.
+// When a paused package's clock starts again: when the customer came back,
+// if within the reconnect window; otherwise when the window closed -- never
+// later (a week away doesn't add a week), and the balance is always kept.
+export function outageResumeAt(pausedAt: Date, reconnectedAt: Date | null, reconnectWindowSeconds: number): Date {
+  const windowClosesAt = new Date(pausedAt.getTime() + reconnectWindowSeconds * 1000);
+  return reconnectedAt && reconnectedAt <= windowClosesAt ? reconnectedAt : windowClosesAt;
+}
+
 export function decideResumeAction(
   pausedAt: Date,
   reconnectedAt: Date | null,
@@ -573,25 +581,26 @@ export async function resumePausedEntitlements(prisma: PrismaClient): Promise<Re
         entitlement.outageRemainingSeconds ?? secondsBetween(pausedAt, entitlement.expiresAt)
       );
       const service = entitlement.outagePauseCause ?? "unknown";
-      const recoveredAt = reconnectedAt ?? new Date(
-        pausedAt.getTime() + config.outageCredit.reconnectWindowSeconds * 1000
-      );
+      const recoveredAt = outageResumeAt(pausedAt, reconnectedAt, config.outageCredit.reconnectWindowSeconds);
       const reconnectedWithinWindow = Boolean(
         reconnectedAt && reconnectedAt.getTime() - pausedAt.getTime() <= config.outageCredit.reconnectWindowSeconds * 1000
       );
       const outageSeconds = secondsBetween(pausedAt, recoveredAt);
-      const balanceRestorable = reconnectedWithinWindow && Number.isFinite(remainingSeconds) && remainingSeconds > 0;
+      // Paid time is never written off. Reconnected within the window: the
+      // clock resumes when they came back. Not back within it: it resumes when
+      // the window closed (pausedAt + window), with the full balance. Until
+      // 5 Dec 2026 that second case expired the package -- two monthly
+      // customers lost 14.9 and 6.3 days after a 4.5-hour ISP outage.
+      const balanceRestorable = Number.isFinite(remainingSeconds) && remainingSeconds > 0;
       const evidence = {
         original: entitlement.outageEvidence,
         reconnectWindowSeconds: config.outageCredit.reconnectWindowSeconds,
         reconnectObservedAt: reconnectedAt?.toISOString() ?? null,
         frozenPackageSeconds: remainingSeconds,
         forfeitedRemainingSeconds: balanceRestorable ? 0 : remainingSeconds,
-        resolution: balanceRestorable
-          ? "reconnected_within_window"
-          : reconnectedWithinWindow
-            ? "reconnected_with_no_remaining_balance"
-            : "reconnect_window_expired"
+        resolution: reconnectedWithinWindow
+          ? balanceRestorable ? "reconnected_within_window" : "reconnected_with_no_remaining_balance"
+          : balanceRestorable ? "window_expired_balance_resumed" : "reconnect_window_expired"
       };
       const inserted = await tx.$queryRaw<CreditInsertRow[]>`
         INSERT INTO "WifiOutageCredit" ("service", "outageStartedAt", "outageEndedAt", "creditedSeconds", "remainingSeconds", "evidence", "affectedEntitlements", "entitlementId")

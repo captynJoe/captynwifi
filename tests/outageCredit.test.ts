@@ -191,7 +191,7 @@ test("a reconnect after the window closed gets nothing back", () => {
   assert.deepEqual(decision, { type: "resume", creditedSeconds: 0, reconnectedAt });
 });
 
-test("a customer who never reconnects forfeits the remaining time when the window closes", () => {
+test("a customer who never reconnects: no outage seconds credited when the window closes (their balance is kept, see outageResumeAt)", () => {
   const pausedAt = new Date("2026-08-16T10:00:00Z");
   const now = new Date(pausedAt.getTime() + (RECONNECT_WINDOW_SECONDS + 1) * 1000);
 
@@ -218,4 +218,14 @@ test("analytics: one outage counts until the network was back, not until the las
   assert.equal(outage.endedAt.toISOString(), at("2026-11-29T22:12:00").toISOString(), "back when half were back");
   const separate = networkOutageIntervals([...rows, { outageStartedAt: at("2026-11-30T12:00:00"), outageEndedAt: at("2026-11-30T12:05:00") }]);
   assert.equal(separate.length, 2, "a later outage is its own");
+});
+
+test("paid time is never written off: the clock resumes at reconnect, or when the 24 h window closes", async () => {
+  const { outageResumeAt } = await import("../src/services/outageCredit.js");
+  const pausedAt = new Date("2026-12-04T12:41:00Z"); // 15:41 EAT, 4 Dec 2026
+  const day = 24 * 3600;
+  const back = new Date("2026-12-04T17:05:00Z");
+  assert.equal(outageResumeAt(pausedAt, back, day).toISOString(), back.toISOString(), "came back within the window");
+  assert.equal(outageResumeAt(pausedAt, null, day).toISOString(), "2026-12-05T12:41:00.000Z", "never came back: window close, balance kept");
+  assert.equal(outageResumeAt(pausedAt, new Date("2026-12-10T12:00:00Z"), day).toISOString(), "2026-12-05T12:41:00.000Z", "back a week later: no extra week");
 });
