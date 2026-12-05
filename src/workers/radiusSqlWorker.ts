@@ -340,12 +340,17 @@ async function main() {
   }, 3 * 60 * 1000);
 
   // Client Intelligence device collector (see deviceCollector.ts): every 2
-  // minutes, plus the 12-month history prune once a day.
+  // minutes, plus the 12-month history prune once a day. A run that never
+  // finishes is given up on after 90 s: on 5 Dec 2026 one hung at 09:43 and
+  // left "collecting" stuck, so no signal or roaming was recorded for 7.5 h.
   let collecting = false;
   setInterval(() => {
     if (collecting) return;
     collecting = true;
-    collectDevices(prisma)
+    Promise.race([
+      collectDevices(prisma),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("run took over 90 s; skipped")), 90_000).unref())
+    ])
       .then((result) => { if (result && "eventsWritten" in result && (result.eventsWritten ?? 0) > 0) console.log(`Device collector: ${result.hosts} on network, Omada ${result.omada ?? "unavailable"}, ${result.eventsWritten} event(s)`); })
       .catch((error) => console.error("Device collector error:", error))
       .finally(() => { collecting = false; });
