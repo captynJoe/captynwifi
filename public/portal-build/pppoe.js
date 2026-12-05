@@ -7,12 +7,11 @@ const resultEl = document.querySelector("#pppoe-result");
 const receiptForm = document.querySelector("#pppoe-receipt-form");
 const receiptEl = document.querySelector("#pppoe-receipt");
 const receiptStatus = document.querySelector("#pppoe-receipt-status");
+const receiptPhone = document.querySelector("#pppoe-receipt-phone");
 const basePath = window.location.pathname.startsWith("/wifi") ? "/wifi" : "";
 const api = (path) => `${basePath}/api/public${path}`;
 let plans = [];
 let selectedPlan = null;
-const daysEl = document.querySelector("#pppoe-days");
-const dayPresets = document.querySelector("#pppoe-day-presets");
 const dayNote = document.querySelector("#pppoe-day-note");
 let pricing = { minDays: 15, fullRateDays: 30, maxDays: 3650 };
 // Same rule as the server (services/pppoe.ts pppoePriceKsh), which prices
@@ -23,25 +22,78 @@ function priceFor(plan, days) {
     const percent = 100 + (days < pricing.fullRateDays ? 20 : 0);
     return Math.ceil((plan.priceKsh * days * percent) / (planDays * 100 * 10)) * 10;
 }
-function chosenDays() {
-    const days = Math.floor(Number(daysEl.value));
-    return Number.isFinite(days) && days >= pricing.minDays && days <= pricing.maxDays ? days : null;
+// Days: 15 / 30 / 60, or Custom, which opens its own "Custom days" box (a
+// bare number box beside the presets read as a fourth preset).
+function dayPicker(presets, input, customBox, onChange) {
+    let custom = false;
+    let preset = 30;
+    const picker = {
+        custom: () => custom,
+        days() {
+            if (custom && !input.value.trim())
+                return null;
+            const days = custom ? Math.floor(Number(input.value)) : preset;
+            return Number.isFinite(days) && days >= pricing.minDays && days <= pricing.maxDays ? days : null;
+        },
+        set(days) { custom = false; preset = days; picker.render(); },
+        render() {
+            presets.querySelectorAll("button").forEach((b) => b.classList.toggle("selected", b.hasAttribute("data-custom") ? custom : !custom && Number(b.dataset.days) === preset));
+            customBox.classList.toggle("hidden", !custom);
+            input.min = String(pricing.minDays);
+        }
+    };
+    presets.addEventListener("click", (event) => {
+        const button = event.target.closest("button");
+        if (!button)
+            return;
+        custom = button.hasAttribute("data-custom");
+        if (!custom)
+            preset = Number(button.dataset.days) || 30;
+        picker.render();
+        if (custom)
+            input.focus();
+        onChange();
+    });
+    input.addEventListener("input", onChange);
+    return picker;
 }
+const endDate = (from, days) => new Date(from + days * 86400000).toLocaleDateString("en-KE", { timeZone: "Africa/Nairobi", weekday: "short", day: "numeric", month: "short", year: new Date(from + days * 86400000).getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+// What the days choice means: too few, the under-30 premium, when it ends.
+function daysNote(picker, endsFrom) {
+    const days = picker.days();
+    if (days === null)
+        return picker.custom() ? `Type how many days: ${pricing.minDays} or more.` : "";
+    const parts = endsFrom === null ? [] : [`Runs until ${endDate(endsFrom, days)}.`];
+    if (days < pricing.fullRateDays)
+        parts.push(`Under ${pricing.fullRateDays} days costs 20% more per day.`);
+    return parts.join(" ");
+}
+const payLabel = (plan, picker) => {
+    const days = picker.days();
+    if (!plan)
+        return "Choose a speed";
+    if (days === null)
+        return picker.custom() ? `Enter ${pricing.minDays} days or more` : "Choose days";
+    return `Pay ${money(priceFor(plan, days))} for ${days} days`;
+};
 let waiting = false;
 const money = (amount) => `KSh ${new Intl.NumberFormat("en-KE").format(amount)}`;
 const duration = (seconds) => `${Math.round(seconds / 86400)} days`;
+const speedName = (name) => name.replace(/\s*monthly$/i, "");
 const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// Each speed shows its price for the days chosen (the monthly price until
+// a valid number of days is in).
 function renderPlans() {
-    plansEl.innerHTML = plans.map((plan) => `<button class="pppoe-plan${selectedPlan?.id === plan.id ? " selected" : ""}" type="button" data-plan="${esc(plan.id)}"><span><strong>${esc(plan.name.replace(/\s*monthly$/i, ""))}</strong><small>${money(plan.priceKsh)} per ${duration(plan.durationSeconds)}${plan.rateLimit ? ` · ${esc(plan.rateLimit)}` : ""}</small></span></button>`).join("") || '<p class="pppoe-muted">Plans are temporarily unavailable.</p>';
-    const days = chosenDays();
-    dayPresets.querySelectorAll("[data-days]").forEach((b) => b.classList.toggle("selected", Number(b.dataset.days) === days));
-    dayNote.textContent = days === null ? `${pricing.minDays} days or more.` : days < pricing.fullRateDays ? `Under ${pricing.fullRateDays} days costs 20% more per day.` : "";
+    const days = newDays.days();
+    plansEl.innerHTML = plans.map((plan) => `<button class="pppoe-plan${selectedPlan?.id === plan.id ? " selected" : ""}" type="button" data-plan="${esc(plan.id)}" aria-pressed="${selectedPlan?.id === plan.id}"><span class="pppoe-plan-name">${esc(speedName(plan.name))}</span><span class="pppoe-plan-price">${days === null ? `${money(plan.priceKsh)}<small>per ${duration(plan.durationSeconds)}</small>` : `${money(priceFor(plan, days))}<small>${days} days</small>`}</span></button>`).join("") || '<p class="pppoe-muted">Speeds are unavailable right now. Try again shortly.</p>';
+    newDays.render();
+    dayNote.textContent = daysNote(newDays, Date.now());
     payButton.disabled = !selectedPlan || days === null || waiting;
-    payButton.textContent = !selectedPlan ? "Choose a speed" : days === null ? `Choose ${pricing.minDays} days or more` : `Pay ${money(priceFor(selectedPlan, days))} for ${days} days`;
+    payButton.textContent = payLabel(selectedPlan, newDays);
 }
 function showAccount(account) {
     resultEl.classList.remove("hidden");
-    resultEl.innerHTML = `<h3>Router login</h3><p class="pppoe-muted">${account.planName ? esc(account.planName) + " · " : ""}Active until ${new Date(account.expiresAt).toLocaleString("en-KE", { timeZone: "Africa/Nairobi" })} EAT</p><p>Username</p><p class="pppoe-credentials">${esc(account.username)}</p><p>Password</p><p class="pppoe-credentials">${esc(account.password)}</p><button id="pppoe-copy" class="pppoe-button" type="button">Copy login details</button><p class="pppoe-muted">Save these credentials. Enter them in the Tenda WAN settings under PPPoE.</p>`;
+    resultEl.innerHTML = `<h3>Router login</h3><p class="pppoe-muted">${account.planName ? esc(account.planName) + " · " : ""}Active until ${new Date(account.expiresAt).toLocaleString("en-KE", { timeZone: "Africa/Nairobi" })} EAT</p><p>Username</p><p class="pppoe-credentials">${esc(account.username)}</p><p>Password</p><p class="pppoe-credentials">${esc(account.password)}</p><button id="pppoe-copy" class="primary pppoe-wide" type="button">Copy login details</button><p class="pppoe-muted">Save these credentials. Enter them in the Tenda WAN settings under PPPoE.</p>`;
     document.querySelector("#pppoe-copy")?.addEventListener("click", async () => {
         await navigator.clipboard.writeText(`Username: ${account.username}\nPassword: ${account.password}`);
         statusEl.textContent = "Login details copied.";
@@ -56,7 +108,6 @@ async function loadPlans() {
         plans = payload.data || [];
         if (payload.pricing)
             pricing = { ...pricing, ...payload.pricing };
-        daysEl.min = String(pricing.minDays);
         // Opened from a ?phone= link: look the account up once speeds are known.
         if (findPhone.value)
             setTimeout(() => void findAccount(), 0);
@@ -64,17 +115,10 @@ async function loadPlans() {
         renderPlans();
     }
     catch (error) {
-        plansEl.innerHTML = `<p class="pppoe-muted">${esc(error instanceof Error ? error.message : "Unable to load monthly plans.")}</p>`;
+        plansEl.innerHTML = `<p class="pppoe-muted">${esc(error instanceof Error ? error.message : "Unable to load speeds.")}</p>`;
     }
 }
-dayPresets.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-days]");
-    if (!button)
-        return;
-    daysEl.value = button.dataset.days || "30";
-    renderPlans();
-});
-daysEl.addEventListener("input", renderPlans);
+const newDays = dayPicker(document.querySelector("#pppoe-day-presets"), document.querySelector("#pppoe-days"), document.querySelector("#pppoe-day-custom"), () => renderPlans());
 // Find account: the phone number registered to the package finds it -- its
 // speed and end date (never the login) -- and they pay to add days there.
 const findForm = document.querySelector("#pppoe-find-form");
@@ -83,22 +127,16 @@ const findStatus = document.querySelector("#pppoe-find-status");
 const findResult = document.querySelector("#pppoe-find-result");
 const findSummary = document.querySelector("#pppoe-find-summary");
 const findSpeed = document.querySelector("#pppoe-find-speed");
-const findPresets = document.querySelector("#pppoe-find-presets");
-const findDays = document.querySelector("#pppoe-find-days");
 const findNote = document.querySelector("#pppoe-find-note");
 const findPay = document.querySelector("#pppoe-find-pay");
 let found = null;
 let findPaying = false;
 const when = (iso) => new Date(iso).toLocaleString("en-KE", { timeZone: "Africa/Nairobi", weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
-const speedName = (name) => name.replace(/\s*monthly$/i, "");
 function timeLeft(ms) {
     const hours = Math.floor(ms / 3600000);
     return hours >= 48 ? `${Math.floor(hours / 24)} days left` : hours >= 24 ? `1 day ${hours - 24} h left` : `${Math.max(1, hours)} h left`;
 }
-function findChosenDays() {
-    const days = Math.floor(Number(findDays.value));
-    return Number.isFinite(days) && days >= pricing.minDays && days <= pricing.maxDays ? days : null;
-}
+const findDays = dayPicker(document.querySelector("#pppoe-find-presets"), document.querySelector("#pppoe-find-days"), document.querySelector("#pppoe-find-custom"), () => renderFound());
 function renderFound() {
     if (!found) {
         findResult.classList.add("hidden");
@@ -113,11 +151,16 @@ function renderFound() {
         ? `${speedName(found.planName)} · ends ${when(found.expiresAt)} (${timeLeft(leftMs)})${soon ? ". Add days now to stay connected." : ""}`
         : `${speedName(found.planName)} · ended ${when(found.expiresAt)}. Paying turns it back on with the same router login.`;
     const plan = plans.find((p) => p.id === findSpeed.value);
-    const days = findChosenDays();
-    findPresets.querySelectorAll("[data-days]").forEach((b) => b.classList.toggle("selected", Number(b.dataset.days) === days));
-    findNote.textContent = days === null ? `${pricing.minDays} days or more.` : days < pricing.fullRateDays ? `Under ${pricing.fullRateDays} days costs 20% more per day.` : plan && plan.id !== found.planId ? "Your days left are converted to the new speed by value." : "";
+    const days = findDays.days();
+    findDays.render();
+    // Same speed: the days go on after the current end (server: pppoeExtendedExpiry).
+    // New speed: days left are converted by value, so no single end date to show.
+    const changing = Boolean(plan && plan.id !== found.planId);
+    findNote.textContent = changing
+        ? [daysNote(findDays, null), days === null ? "" : "Your days left are converted to the new speed by value."].filter(Boolean).join(" ")
+        : daysNote(findDays, Math.max(Date.now(), new Date(found.expiresAt).getTime()));
     findPay.disabled = !plan || days === null || findPaying;
-    findPay.textContent = !plan || days === null ? `Choose ${pricing.minDays} days or more` : `Pay ${money(priceFor(plan, days))} for ${days} days`;
+    findPay.textContent = payLabel(plan, findDays);
 }
 async function findAccount() {
     const phone = findPhone.value.replace(/[\s-]/g, "");
@@ -141,7 +184,7 @@ async function findAccount() {
         findSpeed.innerHTML = plans.map((p) => `<option value="${esc(p.id)}">${esc(speedName(p.name))}</option>`).join("");
         if (plans.some((p) => p.id === found.planId))
             findSpeed.value = found.planId;
-        findDays.value = String(pricing.fullRateDays);
+        findDays.set(pricing.fullRateDays);
         findStatus.textContent = "";
         renderFound();
     }
@@ -151,16 +194,8 @@ async function findAccount() {
 }
 findForm.addEventListener("submit", (event) => { event.preventDefault(); void findAccount(); });
 findSpeed.addEventListener("change", renderFound);
-findDays.addEventListener("input", renderFound);
-findPresets.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-days]");
-    if (!button)
-        return;
-    findDays.value = button.dataset.days || "30";
-    renderFound();
-});
 findPay.addEventListener("click", async () => {
-    const days = findChosenDays();
+    const days = findDays.days();
     if (!found || days === null || findPaying)
         return;
     findPaying = true;
@@ -227,14 +262,15 @@ async function pollPayment(paymentId, target = statusEl, onRenewed) {
 }
 form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (!selectedPlan || waiting || chosenDays() === null)
+    const days = newDays.days();
+    if (!selectedPlan || waiting || days === null)
         return;
     waiting = true;
     resultEl.classList.add("hidden");
     renderPlans();
     statusEl.textContent = "Sending M-PESA prompt…";
     try {
-        const response = await fetch(api("/payments/mpesa/stk"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accessType: "pppoe", planId: selectedPlan.id, phone: phoneEl.value.trim(), days: chosenDays() ?? pricing.fullRateDays }) });
+        const response = await fetch(api("/payments/mpesa/stk"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accessType: "pppoe", planId: selectedPlan.id, phone: phoneEl.value.trim(), days }) });
         const payload = await response.json();
         if (!response.ok)
             throw new Error(payload.error || "Unable to start M-PESA payment.");
@@ -253,7 +289,7 @@ receiptForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     receiptStatus.textContent = "Looking up your payment…";
     try {
-        const response = await fetch(api("/payments/lookup-by-receipt"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ receipt: receiptEl.value.trim(), phone: phoneEl.value.trim() }) });
+        const response = await fetch(api("/payments/lookup-by-receipt"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ receipt: receiptEl.value.trim(), phone: receiptPhone.value.trim() }) });
         const payload = await response.json();
         if (!response.ok)
             throw new Error(payload.error || "Could not restore this PPPoE login.");
