@@ -11,14 +11,33 @@ const basePath = window.location.pathname.startsWith("/wifi") ? "/wifi" : "";
 const api = (path) => `${basePath}/api/public${path}`;
 let plans = [];
 let selectedPlan = null;
+const daysEl = document.querySelector("#pppoe-days");
+const dayPresets = document.querySelector("#pppoe-day-presets");
+const dayNote = document.querySelector("#pppoe-day-note");
+let pricing = { minDays: 15, fullRateDays: 30, maxDays: 3650 };
+// Same rule as the server (services/pppoe.ts pppoePriceKsh), which prices
+// the payment itself: the plan's daily rate, +20% under 30 days, rounded up
+// to KSh 10.
+function priceFor(plan, days) {
+    const planDays = Math.max(1, Math.round(plan.durationSeconds / 86400));
+    const percent = 100 + (days < pricing.fullRateDays ? 20 : 0);
+    return Math.ceil((plan.priceKsh * days * percent) / (planDays * 100 * 10)) * 10;
+}
+function chosenDays() {
+    const days = Math.floor(Number(daysEl.value));
+    return Number.isFinite(days) && days >= pricing.minDays && days <= pricing.maxDays ? days : null;
+}
 let waiting = false;
 const money = (amount) => `KSh ${new Intl.NumberFormat("en-KE").format(amount)}`;
 const duration = (seconds) => `${Math.round(seconds / 86400)} days`;
 const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 function renderPlans() {
-    plansEl.innerHTML = plans.map((plan) => `<button class="pppoe-plan${selectedPlan?.id === plan.id ? " selected" : ""}" type="button" data-plan="${esc(plan.id)}"><span><strong>${esc(plan.name)}</strong><small>${duration(plan.durationSeconds)}${plan.rateLimit ? ` · ${esc(plan.rateLimit)} speed` : ""}</small></span><span class="pppoe-price">${money(plan.priceKsh)}</span></button>`).join("") || '<p class="pppoe-muted">Monthly plans are temporarily unavailable.</p>';
-    payButton.disabled = !selectedPlan || waiting;
-    payButton.textContent = selectedPlan ? `Pay ${money(selectedPlan.priceKsh)} with M-PESA` : "Choose a monthly plan";
+    plansEl.innerHTML = plans.map((plan) => `<button class="pppoe-plan${selectedPlan?.id === plan.id ? " selected" : ""}" type="button" data-plan="${esc(plan.id)}"><span><strong>${esc(plan.name.replace(/\s*monthly$/i, ""))}</strong><small>${money(plan.priceKsh)} per ${duration(plan.durationSeconds)}${plan.rateLimit ? ` · ${esc(plan.rateLimit)}` : ""}</small></span></button>`).join("") || '<p class="pppoe-muted">Plans are temporarily unavailable.</p>';
+    const days = chosenDays();
+    dayPresets.querySelectorAll("[data-days]").forEach((b) => b.classList.toggle("selected", Number(b.dataset.days) === days));
+    dayNote.textContent = days === null ? `${pricing.minDays} days or more.` : days < pricing.fullRateDays ? `Under ${pricing.fullRateDays} days costs 20% more per day.` : "";
+    payButton.disabled = !selectedPlan || days === null || waiting;
+    payButton.textContent = !selectedPlan ? "Choose a speed" : days === null ? `Choose ${pricing.minDays} days or more` : `Pay ${money(priceFor(selectedPlan, days))} for ${days} days`;
 }
 function showAccount(account) {
     resultEl.classList.remove("hidden");
@@ -35,6 +54,9 @@ async function loadPlans() {
         if (!response.ok)
             throw new Error(payload.error || "Unable to load monthly plans.");
         plans = payload.data || [];
+        if (payload.pricing)
+            pricing = { ...pricing, ...payload.pricing };
+        daysEl.min = String(pricing.minDays);
         selectedPlan = plans[0] || null;
         renderPlans();
     }
@@ -42,6 +64,14 @@ async function loadPlans() {
         plansEl.innerHTML = `<p class="pppoe-muted">${esc(error instanceof Error ? error.message : "Unable to load monthly plans.")}</p>`;
     }
 }
+dayPresets.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-days]");
+    if (!button)
+        return;
+    daysEl.value = button.dataset.days || "30";
+    renderPlans();
+});
+daysEl.addEventListener("input", renderPlans);
 plansEl.addEventListener("click", (event) => {
     const button = event.target.closest("[data-plan]");
     if (!button)
@@ -63,7 +93,7 @@ async function pollPayment(paymentId) {
             return;
         }
         if (payment.status === "activated" && payment.pppoeExpired) {
-            throw new Error("That subscription has expired. Buy a monthly plan to renew the router login.");
+            throw new Error("That subscription has expired. Buy more days to renew the router login.");
         }
         if (payment.status === "failed")
             throw new Error(payment.failureReason || "Payment failed or was cancelled. You can try again.");
@@ -73,14 +103,14 @@ async function pollPayment(paymentId) {
 }
 form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (!selectedPlan || waiting)
+    if (!selectedPlan || waiting || chosenDays() === null)
         return;
     waiting = true;
     resultEl.classList.add("hidden");
     renderPlans();
     statusEl.textContent = "Sending M-PESA prompt…";
     try {
-        const response = await fetch(api("/payments/mpesa/stk"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accessType: "pppoe", planId: selectedPlan.id, phone: phoneEl.value.trim() }) });
+        const response = await fetch(api("/payments/mpesa/stk"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accessType: "pppoe", planId: selectedPlan.id, phone: phoneEl.value.trim(), days: chosenDays() ?? pricing.fullRateDays }) });
         const payload = await response.json();
         if (!response.ok)
             throw new Error(payload.error || "Unable to start M-PESA payment.");
