@@ -301,6 +301,7 @@
               <label class="field" for="pppoe-cash-phone"><span>Customer phone</span><input id="pppoe-cash-phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="07xx xxx xxx" required /><em class="field-hint">Used to identify the subscription.</em></label>
               <label id="pppoe-cash-site-field" class="field" for="pppoe-cash-site"><span>Area</span><select id="pppoe-cash-site" required><option value="">Loading areas…</option></select><em class="field-hint">Choose where the router is connected.</em></label>
               <label class="field" for="pppoe-cash-plan"><span>Plan</span><select id="pppoe-cash-plan" required disabled><option value="">Choose an area first</option></select><em class="field-hint">Price and speed are shown for each plan.</em></label>
+              <label class="field" for="pppoe-cash-days"><span>Days</span><input id="pppoe-cash-days" type="number" min="15" step="1" value="30" required /><em id="pppoe-cash-price" class="field-hint"></em></label>
               <button id="pppoe-cash-submit" class="primary pppoe-submit" type="submit" disabled>Record sale &amp; create login</button>
               <p id="pppoe-cash-status" class="pppoe-cash-status" role="status">Record a cash payment to create a customer login.</p>
             </form>

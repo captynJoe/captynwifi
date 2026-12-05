@@ -30,7 +30,7 @@ import { DYNAMIC_PLAN_SOURCE, refreshMirrorForBaseline } from "../services/dynam
 import { ensureConnectCode } from "../services/connectCode.js";
 import { deviceCap } from "../services/deviceLedger.js";
 import { CREDIT_REASONS, availableCreditSeconds, grantWifiCredit } from "../services/credits.js";
-import { activatePppoePayment, extendPppoeAccount, publicPppoeAccount } from "../services/pppoe.js";
+import { PPPOE_FULL_RATE_DAYS, PPPOE_MAX_DAYS, PPPOE_MIN_DAYS, activatePppoePayment, extendPppoeAccount, pppoePriceKsh, publicPppoeAccount } from "../services/pppoe.js";
 import { traceClient } from "../services/clientTrace.js";
 
 export const adminRouter = Router();
@@ -1232,7 +1232,9 @@ adminRouter.get("/pppoe-accounts", async (_req, res, next) => {
 
 const pppoeCashIssueSchema = z.object({
   planId: z.string().trim().min(1),
-  phone: z.string().trim().min(1)
+  phone: z.string().trim().min(1),
+  // Pay as you go: 15 days or more (omitted = 30).
+  days: z.coerce.number().int().min(PPPOE_MIN_DAYS).max(PPPOE_MAX_DAYS).optional()
 });
 
 adminRouter.post("/pppoe-accounts/cash", async (req, res, next) => {
@@ -1258,7 +1260,8 @@ adminRouter.post("/pppoe-accounts/cash", async (req, res, next) => {
           accessType: "pppoe",
           sourceReference: `cash-pppoe-${crypto.randomUUID()}`,
           customerPhone: normalizedPhone,
-          amountKsh: plan.priceKsh,
+          amountKsh: pppoePriceKsh(plan, input.days ?? PPPOE_FULL_RATE_DAYS),
+          durationSeconds: (input.days ?? PPPOE_FULL_RATE_DAYS) * 86400,
           provider: "cash",
           status: "confirmed",
           confirmedAt

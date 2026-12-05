@@ -22,7 +22,7 @@ import { deviceCap, payingDeviceNeedsSlot, publicDevice } from "../services/devi
 import { MAX_DEVICES, addDeviceQuote, deviceOptions, devicePrice, maxDevicesFor } from "../services/devicePricing.js";
 import { LOYALTY_REASON, PURCHASABLE_PLAN_WHERE, climbGap, monthStandings, nairobiMonthStart, tierForRank } from "../services/loyalty.js";
 import { boostRateLimit, fasterRateLimit } from "../services/rateLimit.js";
-import { activatePppoePayment, publicPppoeAccount } from "../services/pppoe.js";
+import { PPPOE_FULL_RATE_DAYS, PPPOE_MAX_DAYS, PPPOE_MIN_DAYS, activatePppoePayment, pppoePriceKsh, publicPppoeAccount } from "../services/pppoe.js";
 import { createUniqueCaptynWifiUsername } from "../services/captynUsername.js";
 import { enqueuePaymentActivation } from "../services/paymentActivationQueue.js";
 import { confirmedPhoneForDevice, fetchHousingStanding, promoGateResult, type HousingStanding } from "../services/housingStanding.js";
@@ -147,7 +147,9 @@ const stkRequestSchema = z.object({
   addToPackage: z.boolean().optional(),
   // The customer chose "Cancel it and pay again" on the 409
   // MPESA_PAYMENT_PENDING answer below.
-  cancelPendingId: z.string().optional()
+  cancelPendingId: z.string().optional(),
+  // PPPoE pay as you go: how many days (15 or more). Omitted = 30.
+  days: z.coerce.number().int().min(PPPOE_MIN_DAYS).max(PPPOE_MAX_DAYS).optional()
 });
 
 const addDeviceStkSchema = z.object({
@@ -1079,7 +1081,21 @@ publicRouter.get("/pppoe/plans", async (_req, res, next) => {
       include: { site: { select: { id: true, name: true } } },
       orderBy: [{ priceKsh: "asc" }, { name: "asc" }]
     });
-    return res.json({ data: toJsonSafe(plans) });
+    // Each plan is a speed with a daily rate: the page offers any number of
+    // days from minDays, priced like pppoePriceKsh (the server re-prices).
+    return res.json({ data: toJsonSafe(plans), pricing: { minDays: PPPOE_MIN_DAYS, fullRateDays: PPPOE_FULL_RATE_DAYS, maxDays: PPPOE_MAX_DAYS } });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+publicRouter.get("/pppoe/quote", async (req, res, next) => {
+  try {
+    const days = Number(req.query.days);
+    if (!Number.isInteger(days) || days < PPPOE_MIN_DAYS || days > PPPOE_MAX_DAYS) return res.status(400).json({ error: `Choose ${PPPOE_MIN_DAYS} days or more.` });
+    const plan = await prisma.wifiPlan.findFirst({ where: { id: String(req.query.planId ?? ""), enabled: true, pppoeEnabled: true, priceKsh: { gt: 0 } } });
+    if (!plan) return res.status(404).json({ error: "Plan not found." });
+    return res.json({ data: { planId: plan.id, days, amountKsh: pppoePriceKsh(plan, days) } });
   } catch (error) {
     return next(error);
   }
@@ -1648,9 +1664,11 @@ publicRouter.post("/payments/mpesa/stk", publicPaymentIpLimit, async (req, res, 
 
     if (parsed.accessType === "pppoe") {
       if (!plan.pppoeEnabled || plan.durationSeconds < MIN_PPPOE_MONTH_SECONDS || plan.priceKsh <= 0) return res.status(400).json({ error: "Choose an enabled paid monthly PPPoE plan." });
+      const days = parsed.days ?? PPPOE_FULL_RATE_DAYS;
+      const amountKsh = pppoePriceKsh(plan, days);
       const reference = sourceReference();
-      const intent = await prisma.wifiPaymentIntent.create({ data: { siteId: plan.siteId, planId: plan.id, source: "captyn_pppoe", accessType: "pppoe", sourceReference: reference, customerPhone: phone, amountKsh: plan.priceKsh, provider: "mpesa", status: "pending_confirmation" } });
-      const stk = await initiateWifiStkPush({ amount: plan.priceKsh, phoneNumber: phone, accountReference: reference.slice(0, 12), transactionDesc: `CAPTYN PPPoE ${plan.name}`.slice(0, 64), callbackUrl: config.mpesa.callbackUrl });
+      const intent = await prisma.wifiPaymentIntent.create({ data: { siteId: plan.siteId, planId: plan.id, source: "captyn_pppoe", accessType: "pppoe", sourceReference: reference, customerPhone: phone, amountKsh, durationSeconds: days * 86400, provider: "mpesa", status: "pending_confirmation" } });
+      const stk = await initiateWifiStkPush({ amount: amountKsh, phoneNumber: phone, accountReference: reference.slice(0, 12), transactionDesc: `CAPTYN PPPoE ${plan.name} ${days} days`.slice(0, 64), callbackUrl: config.mpesa.callbackUrl });
       const checkoutRequestId = typeof stk.CheckoutRequestID === "string" ? stk.CheckoutRequestID : null;
       const responseCode = typeof stk.ResponseCode === "string" ? stk.ResponseCode : null;
       const updated = await prisma.wifiPaymentIntent.update({ where: { id: intent.id }, data: { providerReference: checkoutRequestId, status: responseCode === "0" ? "pending_confirmation" : "failed", rawPayload: stk as Prisma.InputJsonValue } });

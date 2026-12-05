@@ -98,6 +98,8 @@ model WifiPaymentIntent {
   // Devices this payment bought (null on payments from before the device
   // selector), and whether it bought a package or added devices to one.
   deviceCount         Int?
+  // PPPoE pay as you go: the days bought (15+), as seconds. Null = the plan's own length.
+  durationSeconds     Int?
   purpose             String                  @default("purchase")
   targetEntitlementId String?
   // A weekly reward card this payment redeems (bonus time and speed).

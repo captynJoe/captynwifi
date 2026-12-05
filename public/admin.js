@@ -1663,6 +1663,7 @@ function renderAll() {
     if (areaPlans.some((plan) => plan.id === preferredPlanId)) pppoeCashPlan.value = preferredPlanId;
   }
   renderCashPlanOptions(pppoeCashPlan?.value || "");
+  if (typeof renderPppoeCashPrice === "function") renderPppoeCashPrice();
   syncPppoeCashSubmit();
   const activePppoe = pppoeAccounts.filter((account) => account.status === "active" && new Date(account.expiresAt).getTime() > Date.now()).length;
   const pppoeSummary = document.getElementById("pppoe-summary");
@@ -1783,7 +1784,8 @@ pppoeCashForm?.addEventListener("submit", async (event) => {
   pppoeCashResult?.classList.add("hidden");
   setInlineStatus(pppoeCashStatus, "Saving cash sale and creating login…", "pppoe-cash-status");
   try {
-    const result = await writeApi(adminApi("/pppoe-accounts/cash"), "POST", { phone, planId });
+    const days = Number(document.getElementById("pppoe-cash-days")?.value || 30);
+    const result = await writeApi(adminApi("/pppoe-accounts/cash"), "POST", { phone, planId, days });
     const account = result.account;
     if (pppoeCashResult) {
       pppoeCashResult.innerHTML = `<div class="pppoe-issued-head"><div><div><h3>Router login created</h3><p>Share these details with the customer now. The password is shown only once.</p></div></div><span class="pppoe-one-time">Save before closing</span></div><div class="pppoe-issued-credentials"><div><span>Username</span><code>${escapeHtml(account.username)}</code></div><div><span>Password</span><code>${escapeHtml(account.password)}</code></div></div><p class="pppoe-issued-meta">${escapeHtml(account.planName)} · Expires ${escapeHtml(fmtDate(account.expiresAt))}</p>`;
@@ -2828,3 +2830,21 @@ document.getElementById("pppoe-extend-form")?.addEventListener("submit", async (
     save.disabled = false;
   }
 });
+
+// ---------- PPPoE cash sale: days and price ----------
+// Same rule as the server (services/pppoe.ts pppoePriceKsh): the plan's daily
+// rate, +20% under 30 days, rounded up to KSh 10. The server prices the sale.
+function pppoeCashPriceKsh(plan, days) {
+  const planDays = Math.max(1, Math.round(Number(plan.durationSeconds) / 86400));
+  const percent = 100 + (days < 30 ? 20 : 0);
+  return Math.ceil((Number(plan.priceKsh) * days * percent) / (planDays * 100 * 10)) * 10;
+}
+function renderPppoeCashPrice() {
+  const hint = document.getElementById("pppoe-cash-price");
+  const days = Number(document.getElementById("pppoe-cash-days")?.value || 0);
+  const plan = (state.cache.plans || []).find((item) => item.id === pppoeCashPlan?.value);
+  if (!hint) return;
+  hint.textContent = plan && days >= 15 ? `${fmtMoney(pppoeCashPriceKsh(plan, days))} for ${days} days` : "15 days or more";
+}
+document.getElementById("pppoe-cash-days")?.addEventListener("input", renderPppoeCashPrice);
+pppoeCashPlan?.addEventListener("change", renderPppoeCashPrice);
