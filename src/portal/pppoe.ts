@@ -16,6 +16,9 @@ let selectedPlan: Plan | null = null;
 const daysEl = document.querySelector<HTMLInputElement>("#pppoe-days")!;
 const dayPresets = document.querySelector<HTMLDivElement>("#pppoe-day-presets")!;
 const dayNote = document.querySelector<HTMLElement>("#pppoe-day-note")!;
+const accountEl = document.querySelector<HTMLParagraphElement>("#pppoe-account")!;
+type ExistingAccount = { planId: string; planName: string; expiresAt: string; active: boolean };
+let lookedUpPhone = "";
 let pricing = { minDays: 15, fullRateDays: 30, maxDays: 3650 };
 // Same rule as the server (services/pppoe.ts pppoePriceKsh), which prices
 // the payment itself: the plan's daily rate, +20% under 30 days, rounded up
@@ -70,6 +73,43 @@ dayPresets.addEventListener("click", (event) => {
   renderPlans();
 });
 daysEl.addEventListener("input", renderPlans);
+
+// Renew: the number they pay with finds their account, so they see what
+// they have, their speed is pre-selected, and paying adds days to it.
+const when = (iso: string) => new Date(iso).toLocaleString("en-KE", { timeZone: "Africa/Nairobi", weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+function timeLeft(ms: number) {
+  const hours = Math.floor(ms / 3600000);
+  return hours >= 48 ? `${Math.floor(hours / 24)} days left` : hours >= 24 ? `1 day ${hours - 24} h left` : `${Math.max(1, hours)} h left`;
+}
+function showExisting(account: ExistingAccount | null) {
+  if (!account) { accountEl.classList.add("hidden"); return; }
+  const plan = plans.find((p) => p.id === account.planId);
+  const speed = (plan?.name ?? account.planName).replace(/\s*monthly$/i, "");
+  const leftMs = new Date(account.expiresAt).getTime() - Date.now();
+  if (account.active && leftMs > 0) {
+    const soon = leftMs <= 3 * 86400000;
+    accountEl.className = `pppoe-account${soon ? " warn" : ""}`;
+    accountEl.textContent = `Your PPPoE: ${speed}, ends ${when(account.expiresAt)} (${timeLeft(leftMs)}).${soon ? " Add days now to stay connected." : ""} Paying adds days to it, same router login.`;
+  } else {
+    accountEl.className = "pppoe-account warn";
+    accountEl.textContent = `Your PPPoE (${speed}) ended ${when(account.expiresAt)}. Paying turns it back on with the same router login.`;
+  }
+  if (plan) { selectedPlan = plan; renderPlans(); }
+}
+async function lookUpAccount() {
+  const phone = phoneEl.value.replace(/[\s-]/g, "");
+  if (!/^(?:\+?254|0)[17]\d{8}$/.test(phone) || phone === lookedUpPhone) return;
+  lookedUpPhone = phone;
+  try {
+    const response = await fetch(api(`/pppoe/account?phone=${encodeURIComponent(phone)}`));
+    const payload = await response.json().catch(() => ({}));
+    if (phone === lookedUpPhone) showExisting(response.ok ? payload.data : null);
+  } catch (_error) {
+    showExisting(null);
+  }
+}
+phoneEl.addEventListener("input", () => { void lookUpAccount(); });
+phoneEl.addEventListener("change", () => { void lookUpAccount(); });
 plansEl.addEventListener("click", (event) => {
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-plan]");
   if (!button) return;
@@ -86,6 +126,8 @@ async function pollPayment(paymentId: string) {
     if (payment.status === "activated" && payment.pppoeAccount) {
       showAccount(payment.pppoeAccount);
       statusEl.textContent = "Payment received. Your PPPoE login is ready.";
+      lookedUpPhone = "";
+      void lookUpAccount();
       return;
     }
     if (payment.status === "activated" && payment.pppoeExpired) {

@@ -22,7 +22,7 @@ import { deviceCap, payingDeviceNeedsSlot, publicDevice } from "../services/devi
 import { MAX_DEVICES, addDeviceQuote, deviceOptions, devicePrice, maxDevicesFor } from "../services/devicePricing.js";
 import { LOYALTY_REASON, PURCHASABLE_PLAN_WHERE, climbGap, monthStandings, nairobiMonthStart, tierForRank } from "../services/loyalty.js";
 import { boostRateLimit, fasterRateLimit } from "../services/rateLimit.js";
-import { PPPOE_FULL_RATE_DAYS, PPPOE_MAX_DAYS, PPPOE_MIN_DAYS, activatePppoePayment, pppoePriceKsh, publicPppoeAccount } from "../services/pppoe.js";
+import { PPPOE_FULL_RATE_DAYS, PPPOE_MAX_DAYS, PPPOE_MIN_DAYS, activatePppoePayment, pppoePhoneVariants, pppoePriceKsh, publicPppoeAccount } from "../services/pppoe.js";
 import { createUniqueCaptynWifiUsername } from "../services/captynUsername.js";
 import { enqueuePaymentActivation } from "../services/paymentActivationQueue.js";
 import { confirmedPhoneForDevice, fetchHousingStanding, promoGateResult, type HousingStanding } from "../services/housingStanding.js";
@@ -1084,6 +1084,28 @@ publicRouter.get("/pppoe/plans", async (_req, res, next) => {
     // Each plan is a speed with a daily rate: the page offers any number of
     // days from minDays, priced like pppoePriceKsh (the server re-prices).
     return res.json({ data: toJsonSafe(plans), pricing: { minDays: PPPOE_MIN_DAYS, fullRateDays: PPPOE_FULL_RATE_DAYS, maxDays: PPPOE_MAX_DAYS } });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// Renew: what a number's PPPoE account has now (speed, end time), so the page
+// can pre-select it and warn before it runs out. Never the login details.
+const publicPppoeAccountLimit = clientRateLimit({
+  name: "wifi-public-pppoe-account", windowMs: 15 * 60 * 1000, max: 20, key: (req) => ipKey(req), message: "Too many lookups. Try again shortly."
+});
+publicRouter.get("/pppoe/account", publicPppoeAccountLimit, async (req, res, next) => {
+  try {
+    const phone = formatDarajaMsisdn(String(req.query.phone ?? ""));
+    if (!phone) return res.status(400).json({ error: "Enter the M-PESA number you pay with." });
+    const account = await prisma.wifiPppoeAccount.findFirst({
+      where: { customerPhone: { in: pppoePhoneVariants(phone) } },
+      orderBy: [{ status: "asc" }, { expiresAt: "desc" }],
+      include: { plan: { select: { id: true, name: true, rateLimit: true } } }
+    });
+    if (!account) return res.json({ data: null });
+    const active = account.status === "active" && account.expiresAt > new Date();
+    return res.json({ data: { planId: account.planId, planName: account.plan.name, rateLimit: account.plan.rateLimit, expiresAt: account.expiresAt, active } });
   } catch (error) {
     return next(error);
   }

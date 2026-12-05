@@ -16,6 +16,15 @@ const SHORT_PERIOD_PREMIUM_PERCENT = 20;
 // Not a business limit: just stops a typo from asking M-PESA for millions.
 export const PPPOE_MAX_DAYS = 3650;
 
+// Every way the same Kenyan number is stored: +2547..., 2547..., 07...
+export function pppoePhoneVariants(phone: string): string[] {
+  const digits = String(phone ?? "").replace(/\D/g, "");
+  const match = /^(?:254|0)?([17]\d{8})$/.exec(digits);
+  if (!match) return [phone];
+  const subscriber = match[1];
+  return [`+254${subscriber}`, `254${subscriber}`, `0${subscriber}`];
+}
+
 export function pppoePriceKsh(plan: { priceKsh: number; durationSeconds: number }, days: number): number {
   const planDays = Math.max(1, Math.round(plan.durationSeconds / DAY_SECONDS));
   const percent = 100 + (days < PPPOE_FULL_RATE_DAYS ? SHORT_PERIOD_PREMIUM_PERCENT : 0);
@@ -114,8 +123,12 @@ export async function activatePppoePayment(
     return { intent, account: alreadyApplied.account, subscription: alreadyApplied, alreadyProcessed: true, entitlement: null, projection: null, extended: false };
   }
 
-  const existing = await tx.wifiPppoeAccount.findUnique({
-    where: { siteId_customerPhone: { siteId: payment.siteId, customerPhone: payment.customerPhone } }
+  // The same customer in any phone format: admin cash sales stored
+  // "+2547...", M-PESA pays from "2547...". Matching one format only gave a
+  // renewing customer a second account and a new login (found 5 Dec 2026).
+  const existing = await tx.wifiPppoeAccount.findFirst({
+    where: { siteId: payment.siteId, customerPhone: { in: pppoePhoneVariants(payment.customerPhone) } },
+    orderBy: [{ status: "asc" }, { expiresAt: "desc" }]
   });
   // Days still running carry over. At a different speed they are converted by
   // value first (10 days of 10 Mbps buy fewer days of 15 Mbps).

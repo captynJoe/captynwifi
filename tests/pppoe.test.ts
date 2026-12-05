@@ -30,3 +30,12 @@ test("switching speed mid-period converts the days left by value", async () => {
   assert.equal(convertRemainingSeconds(tenDays, ten, ten), tenDays, "same speed: unchanged");
   assert.equal(convertRemainingSeconds(-5, ten, fifteen), 0);
 });
+
+test("a renewing customer is found in any phone format (cash sales stored +254, M-PESA pays from 254)", async () => {
+  const { pppoePhoneVariants } = await import("../src/services/pppoe.js");
+  const expected = ["+254117774362", "254117774362", "0117774362"];
+  assert.deepEqual(pppoePhoneVariants("254117774362"), expected);
+  assert.deepEqual(pppoePhoneVariants("+254117774362"), expected);
+  assert.deepEqual(pppoePhoneVariants("0117774362"), expected);
+  assert.deepEqual(pppoePhoneVariants("0712 345 678"), ["+254712345678", "254712345678", "0712345678"]);
+});
