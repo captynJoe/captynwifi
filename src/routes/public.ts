@@ -476,6 +476,17 @@ function isCallbackAwaitingMpesaVerification(rawPayload: unknown): boolean {
   );
 }
 
+// The receipt code in a success callback that is still waiting for its STK
+// query check. The query answer has no receipt, so a payment the reconciler
+// confirmed used to end up with none, and "Already paid? Restore" told the
+// customer their real code had no payment (6 Dec 2026).
+function pendingCallbackReceipt(rawPayload: unknown): string | null {
+  if (!isCallbackAwaitingMpesaVerification(rawPayload)) return null;
+  const callback = readStkCallback((rawPayload as Record<string, unknown>)._callbackPayload);
+  const receipt = metadataValue(callback?.CallbackMetadata, "MpesaReceiptNumber");
+  return typeof receipt === "string" && receipt.trim() ? receipt.trim().toUpperCase() : null;
+}
+
 function callbackVerificationPendingPayload(existingPayload: unknown, callbackPayload: unknown, reason: string): Prisma.InputJsonValue {
   const existing =
     existingPayload && typeof existingPayload === "object" && !Array.isArray(existingPayload)
@@ -2632,16 +2643,35 @@ publicRouter.post("/notifications/:id/read", async (req, res, next) => {
 // marked it failed, even when the customer had paid. Ask M-PESA directly
 // about payments still pending after the prompt should have been answered.
 const RECONCILE_AFTER_MS = 90_000;
+// A success callback whose STK query check was throttled (429; 1 in 8 success
+// callbacks on 5-6 Dec 2026) waited for the 2-minute round: 3-4 minutes of
+// "Check your phone" after paying. Those are re-checked every 15 s instead
+// (callbackOnly), still only granting access once M-PESA's query confirms.
+const CALLBACK_RECHECK_WINDOW_MS = 30 * 60 * 1000;
 // Keep delayed but provider-confirmed purchases recoverable across a full day.
 const RECONCILE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-export async function reconcilePendingMpesaPayments(): Promise<{ queued: number; failed: number }> {
+export async function reconcilePendingMpesaPayments({ callbackOnly = false } = {}): Promise<{ queued: number; failed: number }> {
   const now = Date.now();
   const reconciliationWindow = {
     provider: "mpesa",
     providerReference: { not: null },
     createdAt: { lt: new Date(now - RECONCILE_AFTER_MS), gt: new Date(now - RECONCILE_WINDOW_MS) }
   };
+  if (callbackOnly) {
+    const waiting = await prisma.wifiPaymentIntent.findMany({
+      where: {
+        provider: "mpesa",
+        providerReference: { not: null },
+        status: { in: ["pending_confirmation", "failed"] },
+        createdAt: { gt: new Date(now - CALLBACK_RECHECK_WINDOW_MS) },
+        rawPayload: { path: ["_callbackVerificationPending"], equals: true }
+      },
+      orderBy: { createdAt: "asc" },
+      take: 5
+    });
+    return settleByStkQuery(waiting, now);
+  }
   const pending = await prisma.wifiPaymentIntent.findMany({
     where: { ...reconciliationWindow, status: { in: ["pending_confirmation", "confirmed"] } },
     orderBy: { createdAt: "asc" },
@@ -2657,8 +2687,10 @@ export async function reconcilePendingMpesaPayments(): Promise<{ queued: number;
     orderBy: { createdAt: "desc" },
     take: 50
   })).filter((intent) => !isCallbackSettledFailure(intent.rawPayload)).slice(0, 5);
-  const candidates = [...pending, ...recentlyFailed];
+  return settleByStkQuery([...pending, ...recentlyFailed], now);
+}
 
+async function settleByStkQuery(candidates: Awaited<ReturnType<typeof prisma.wifiPaymentIntent.findMany>>, now: number) {
   let queued = 0;
   let failed = 0;
   for (const intent of candidates) {
@@ -2686,11 +2718,17 @@ export async function reconcilePendingMpesaPayments(): Promise<{ queued: number;
         continue;
       }
       const confirmedAt = new Date();
+      // Keep the waiting callback (and its receipt code) alongside the query answer.
+      const receipt = pendingCallbackReceipt(intent.rawPayload);
+      const pendingCallback = isCallbackAwaitingMpesaVerification(intent.rawPayload) ? (intent.rawPayload as Record<string, Prisma.InputJsonValue>) : null;
+      const confirmedPayload = pendingCallback
+        ? ({ ...(rawPayload as Record<string, Prisma.InputJsonValue>), MerchantRequestID: pendingCallback.MerchantRequestID, _callbackPayload: pendingCallback._callbackPayload, _callbackReceivedAt: pendingCallback._callbackReceivedAt } as Prisma.InputJsonValue)
+        : rawPayload;
       if (intent.status === "pending_confirmation" || intent.status === "failed") {
         const enqueued = await prisma.$transaction(async (tx) => {
           const claimed = await tx.wifiPaymentIntent.updateMany({
             where: { id: intent.id, status: intent.status },
-            data: { status: "confirmed", confirmedAt, rawPayload }
+            data: { status: "confirmed", confirmedAt, rawPayload: confirmedPayload, ...(receipt && !intent.receiptNumber ? { receiptNumber: receipt } : {}) }
           });
           if (claimed.count === 0) return false; // callback settled it meanwhile
           await enqueuePaymentActivation(tx, intent.id);

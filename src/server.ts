@@ -91,6 +91,15 @@ setInterval(() => {
     .catch((error) => console.error("M-PESA reconcile error:", error));
 }, 2 * 60 * 1000).unref();
 
+// Success callbacks whose check was throttled: re-checked within seconds.
+setInterval(() => {
+  reconcilePendingMpesaPayments({ callbackOnly: true })
+    .then(({ queued }) => {
+      if (queued) console.log(`M-PESA callback re-check: queued ${queued}`);
+    })
+    .catch((error) => console.error("M-PESA callback re-check error:", error));
+}, 15 * 1000).unref();
+
 // "Sell on CAPTYN, get free WiFi": asks captyn.shop about residents who
 // started selling and pays what they've earned (services/sellerRewards.ts).
 setInterval(() => {
