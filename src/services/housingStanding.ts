@@ -1,12 +1,14 @@
+import { createHash } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { config } from "../config.js";
 
 // Tenants-only promos: CAPTYN Housing owns "is this house in good standing?"
 // (nothing overdue, rent or utilities). WiFi links a device to a tenant only
-// through a confirmed M-PESA payment phone, never a typed one, and gets back
-// yes/no, the house number and a reason, never amounts.
+// through a confirmed M-PESA payment phone and, for promo claims, an ID that
+// Housing matches to the tenancy. WiFi gets a result, house number and reason,
+// never the stored ID or amounts.
 
-export type HousingStandingReason = "good_standing" | "rent_overdue" | "utilities_overdue" | "deposit_due" | "not_a_tenant";
+export type HousingStandingReason = "good_standing" | "rent_overdue" | "utilities_overdue" | "deposit_due" | "not_a_tenant" | "identity_mismatch";
 export type HousingStanding = { eligible: boolean; reason: HousingStandingReason; houseNumber?: string; tenancyId?: string };
 
 const PHONE_LOOKBACK_DAYS = 60;
@@ -31,15 +33,17 @@ export async function confirmedPhoneForDevice(prisma: PrismaClient, deviceMac: s
 }
 
 // Throws when Housing can't be asked; callers say so rather than guess.
-export async function fetchHousingStanding(buildingId: string, phone: string): Promise<HousingStanding> {
+export async function fetchHousingStanding(buildingId: string, phone: string, identityNumber?: string): Promise<HousingStanding> {
   if (!housingConfigured()) throw new Error("CAPTYN Housing link is not configured");
-  const key = `${buildingId}|${phone}`;
+  const identity = String(identityNumber ?? "").trim();
+  const identityKey = identity ? createHash("sha256").update(identity.replace(/[\s-]/g, "").toUpperCase()).digest("hex") : "";
+  const key = `${buildingId}|${phone}|${identityKey}`;
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.standing;
   const response = await fetch(`${config.housing.apiUrl}/api/internal/wifi/house-standing`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-captyn-wifi-token": config.integrationToken },
-    body: JSON.stringify({ buildingId, phone }),
+    body: JSON.stringify({ buildingId, phone, ...(identity ? { identityNumber: identity } : {}) }),
     signal: AbortSignal.timeout(6000)
   });
   const payload = await response.json().catch(() => ({})) as { data?: HousingStanding; error?: string };
@@ -77,7 +81,18 @@ export function promoGateResult(buildingName: string, phone: string | null, stan
     return { allowed: false, code: "utilities_overdue", message: `${house} has an overdue utility bill, so this offer isn't available yet. ${payThen}` };
   }
   if (standing.reason === "deposit_due") {
-    return { allowed: false, code: "deposit_due", message: `${house}'s deposit isn't fully paid, so this offer isn't available yet. ${payThen}` };
+    return {
+      allowed: false,
+      code: "deposit_due",
+      message: `${house} has an outstanding deposit. Complete the deposit payment in the CAPTYN Housing app, then tap Confirm deposit here to recheck your account and unlock this free WiFi offer.`
+    };
+  }
+  if (standing.reason === "identity_mismatch") {
+    return {
+      allowed: false,
+      code: "identity_mismatch",
+      message: `That ID doesn't match the tenancy linked to this phone. Check the number or ask management to update it in CAPTYN Housing.`
+    };
   }
   return { allowed: false, code: "not_a_tenant", message: `This offer is for ${buildingName} tenants, and this phone's M-PESA number isn't on a ${buildingName} tenancy. Renting here with another number? In the CAPTYN Housing app, tap Get free WiFi, then enter the code here.` };
 }

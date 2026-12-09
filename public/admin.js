@@ -998,7 +998,9 @@ function renderPlan() {
   if (!plan) return;
   const tenants = plan.tenants?.value;
   const count = document.getElementById("plan-tenant-count");
-  if (count) count.textContent = tenants ? `${tenants.eligible} can claim · ${tenants.rentOverdue + tenants.utilitiesOverdue} owe` : plan.tenants?.pending ? "checking…" : "";
+  if (count) count.textContent = tenants
+    ? `${tenants.eligible} can claim · ${tenants.rentOverdue} rent · ${tenants.utilitiesOverdue} utilities · ${tenants.depositOverdue ?? "—"} deposits due`
+    : plan.tenants?.pending ? "checking…" : "";
   document.getElementById("plan-best-label").textContent = fmtWhen(plan.suggestedStart);
 
   const f = plan.forecast;

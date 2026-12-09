@@ -3107,7 +3107,8 @@ async function claimTenantsOnlyPromo(promo, { move = false } = {}) {
             // refusal still shows its reason -- never a silent no.
             if (payload.error) {
                 const retry = ["rent_overdue", "utilities_overdue", "deposit_due", "housing_unavailable"].includes(payload.code);
-                showError(payload.error, retry ? { action: { label: "Check again", run: () => { clearError(); void claimTenantsOnlyPromo(promo); } } } : {});
+                const actionLabel = payload.code === "deposit_due" ? "Confirm deposit" : "Check again";
+                showError(payload.error, retry ? { action: { label: actionLabel, run: () => { clearError(); void claimTenantsOnlyPromo(promo); } } } : {});
             }
             return false;
         }
@@ -3122,7 +3123,7 @@ async function claimTenantsOnlyPromo(promo, { move = false } = {}) {
         introRowEl.classList.add("hidden");
     access.classList.add("hidden");
     promoHeading.textContent = promo.heading || `Thank you, ${buildingName}`;
-    promoMessage.textContent = promo.message || `Free access for ${buildingName} tenants with nothing overdue.`;
+    promoMessage.textContent = promo.message || `Free access for ${buildingName} tenants with rent, utilities, and deposit fully paid.`;
     promoNote.textContent = "";
     promoSection.classList.remove("hidden");
     promoSection.scrollIntoView({ behavior: "smooth", block: "start" });

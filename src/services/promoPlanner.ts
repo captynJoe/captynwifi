@@ -224,7 +224,7 @@ export async function pastGiveaways(prisma: PrismaClient, now = new Date(), take
 // Who a tenants-only giveaway would reach among WiFi customers (paid by
 // M-PESA in 60 days, or linked a house). Asking Housing about every phone
 // takes a while, so it runs in the background and is kept 15 minutes.
-export type TenantReach = { eligible: number; rentOverdue: number; utilitiesOverdue: number; checked: number; at: string };
+export type TenantReach = { eligible: number; rentOverdue: number; utilitiesOverdue: number; depositOverdue: number; checked: number; at: string };
 let reach: { value: TenantReach | null; at: number; running: Promise<void> | null } = { value: null, at: 0, running: null };
 const REACH_MS = 15 * 60 * 1000;
 
@@ -249,7 +249,7 @@ async function computeTenantReach(prisma: PrismaClient): Promise<TenantReach> {
     prisma.wifiLinkReward.findMany({ select: { phone: true } })
   ]);
   const phones = [...new Set([...payers.map((row) => row.customerPhone), ...linked.map((row) => row.phone)].filter((p): p is string => Boolean(p)))];
-  const counts = { eligible: 0, rentOverdue: 0, utilitiesOverdue: 0 };
+  const counts = { eligible: 0, rentOverdue: 0, utilitiesOverdue: 0, depositOverdue: 0 };
   let checked = 0;
   for (let i = 0; i < phones.length; i += 6) {
     await Promise.all(phones.slice(i, i + 6).map(async (phone) => {
@@ -259,6 +259,7 @@ async function computeTenantReach(prisma: PrismaClient): Promise<TenantReach> {
         if (standing.eligible) counts.eligible += 1;
         else if (standing.reason === "rent_overdue") counts.rentOverdue += 1;
         else if (standing.reason === "utilities_overdue") counts.utilitiesOverdue += 1;
+        else if (standing.reason === "deposit_due") counts.depositOverdue += 1;
       } catch { /* Housing didn't answer for this one: not counted */ }
     }));
   }

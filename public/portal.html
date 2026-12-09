@@ -118,6 +118,12 @@
         <span class="promo-eyebrow">Free access event — live now</span>
         <h1 id="promo-heading">Thank you for choosing CAPTYN</h1>
         <p id="promo-message" class="promo-message"></p>
+        <form id="promo-identity-form" class="promo-identity-form hidden">
+          <label for="promo-identity-number">Tenant ID or passport number</label>
+          <input id="promo-identity-number" name="identityNumber" type="text" maxlength="80" autocomplete="off" required />
+          <button id="promo-identity-submit" class="primary" type="submit">Check eligibility</button>
+          <small>Use the ID number registered with your Housing tenancy.</small>
+        </form>
         <div class="promo-countdown-block">
           <span class="promo-countdown-label">Free access ends in</span>
           <strong id="promo-countdown" class="promo-countdown"></strong>

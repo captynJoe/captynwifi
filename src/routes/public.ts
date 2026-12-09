@@ -2289,7 +2289,11 @@ publicRouter.get("/promo", async (_req, res, next) => {
   }
 });
 
-const promoClaimSchema = z.object({ deviceMac: z.string().trim().min(1), move: z.boolean().optional() });
+const promoClaimSchema = z.object({
+  deviceMac: z.string().trim().min(1),
+  move: z.boolean().optional(),
+  identityNumber: z.string().trim().min(1).max(80).optional()
+});
 
 publicRouter.post("/promo/claim", publicPromoClaimLimit, async (req, res, next) => {
   try {
@@ -2297,6 +2301,13 @@ publicRouter.post("/promo/claim", publicPromoClaimLimit, async (req, res, next) 
     const promo = await getLivePromo(prisma);
     if (!promo) return res.status(404).json({ error: "This offer has ended." });
     if (promo.housingBuildingId) {
+      const identityNumber = String(parsed.identityNumber ?? "").trim();
+      if (!identityNumber) {
+        return res.status(403).json({
+          error: "Enter the ID or passport number registered in CAPTYN Housing to check this offer.",
+          code: "identity_required"
+        });
+      }
       const deviceMac = normalizeDeviceMac(parsed.deviceMac);
       // A phone confirmed by SMS (My WiFi) first; else the number that paid
       // by M-PESA from this device. Never a typed, unconfirmed number.
@@ -2306,7 +2317,7 @@ publicRouter.post("/promo/claim", publicPromoClaimLimit, async (req, res, next) 
       let unavailable = false;
       if (phone) {
         try {
-          standing = await fetchHousingStanding(promo.housingBuildingId, phone);
+          standing = await fetchHousingStanding(promo.housingBuildingId, phone, identityNumber);
         } catch (error) {
           unavailable = true;
           console.warn("Promo housing check failed:", error instanceof Error ? error.message : error);

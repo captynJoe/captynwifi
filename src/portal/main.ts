@@ -190,7 +190,11 @@ const promoMessage = requireElement<HTMLParagraphElement>("promo-message");
 const promoCountdown = requireElement<HTMLElement>("promo-countdown");
 const promoNote = requireElement<HTMLParagraphElement>("promo-note");
 const promoStatus = requireElement<HTMLParagraphElement>("promo-status");
+const promoIdentityForm = requireElement<HTMLFormElement>("promo-identity-form");
+const promoIdentityNumber = requireElement<HTMLInputElement>("promo-identity-number");
+const promoIdentitySubmit = requireElement<HTMLButtonElement>("promo-identity-submit");
 let promoCountdownTimer: number | null = null;
+let pendingTenantsOnlyPromo: any = null;
 const creditOffers = document.getElementById("credit-offers");
 const manualConnectFallback = requireElement<HTMLElement>("manual-connect-fallback");
 const manualConnectMessage = requireElement<HTMLParagraphElement>("manual-connect-message");
@@ -2995,7 +2999,7 @@ async function claimTenantsOnlyPromo(promo, { move = false } = {}): Promise<bool
     const response = await fetch(api("/promo/claim"), {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(token ? { "x-captyn-wifi-account": token } : {}) },
-      body: JSON.stringify({ deviceMac: mac, move })
+      body: JSON.stringify({ deviceMac: mac, move, identityNumber: verifiedIdentity })
     });
     payload = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -3004,7 +3008,7 @@ async function claimTenantsOnlyPromo(promo, { move = false } = {}): Promise<bool
       // The house's one free device is elsewhere: offer to move it here.
       if (payload.code === "promo_on_other_device" && payload.error) {
         showError(payload.error, {
-          action: { label: "Move it here", run: () => { clearError(); void claimTenantsOnlyPromo(promo, { move: true }); } }
+          action: { label: "Move it here", run: () => { clearError(); void claimTenantsOnlyPromo(promo, { move: true, identityNumber: verifiedIdentity }); } }
         });
         return false;
       }
@@ -3018,12 +3022,23 @@ async function claimTenantsOnlyPromo(promo, { move = false } = {}): Promise<bool
         showError(payload.error, { action: { label: "Enter a code", run: openDeviceCodeForm } });
         return false;
       }
+      if (payload.code === "identity_required" && payload.error) {
+        promoStatus.textContent = payload.error;
+        promoIdentityNumber.focus();
+        return false;
+      }
+      if (payload.code === "identity_mismatch" && payload.error) {
+        promoStatus.textContent = payload.error;
+        promoIdentityNumber.focus();
+        return false;
+      }
       // Something owed (rent, utilities, deposit) or Housing didn't answer:
       // say why, and Check again asks afresh once it's paid. Any other
       // refusal still shows its reason -- never a silent no.
       if (payload.error) {
         const retry = ["rent_overdue", "utilities_overdue", "deposit_due", "housing_unavailable"].includes(payload.code);
-        showError(payload.error, retry ? { action: { label: "Check again", run: () => { clearError(); void claimTenantsOnlyPromo(promo); } } } : {});
+        const actionLabel = payload.code === "deposit_due" ? "Confirm deposit" : "Check again";
+        showError(payload.error, retry ? { action: { label: actionLabel, run: () => { clearError(); void claimTenantsOnlyPromo(promo); } } } : {});
       }
       return false;
     }
@@ -3031,16 +3046,7 @@ async function claimTenantsOnlyPromo(promo, { move = false } = {}): Promise<bool
     return false;
   }
 
-  const buildingName = promo.tenantsOnly.buildingName || "Village Inn";
-  if (workspaceEl) workspaceEl.classList.add("hidden");
-  if (introRowEl) introRowEl.classList.add("hidden");
-  access.classList.add("hidden");
-  promoHeading.textContent = promo.heading || `Thank you, ${buildingName}`;
-  promoMessage.textContent = promo.message || `Free access for ${buildingName} tenants with nothing overdue.`;
-  promoNote.textContent = "";
-  promoSection.classList.remove("hidden");
-  promoSection.scrollIntoView({ behavior: "smooth", block: "start" });
-  startPromoCountdown(promo.endsAt);
+  promoIdentityForm.classList.add("hidden");
   promoStatus.textContent = "Unlocking your free access...";
   try {
     await attemptAutoConnect(payload.data.username, payload.data.password, promoStatus, null, { freshGrant: true, holdBeforeConnect: false });
@@ -3049,6 +3055,20 @@ async function claimTenantsOnlyPromo(promo, { move = false } = {}): Promise<bool
   }
   return true;
 }
+
+promoIdentityForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const identityNumber = promoIdentityNumber.value.trim();
+  if (!identityNumber || !pendingTenantsOnlyPromo) {
+    promoStatus.textContent = "Enter the ID or passport number registered in Housing.";
+    promoIdentityNumber.focus();
+    return;
+  }
+  promoIdentitySubmit.disabled = true;
+  void claimTenantsOnlyPromo(pendingTenantsOnlyPromo, { identityNumber }).finally(() => {
+    promoIdentitySubmit.disabled = false;
+  });
+});
 
 // The router's own Sign out (status page) only ends the router session. Its
 // "See you soon" page sends the device here with ?signedOut=1&mac=..., so
