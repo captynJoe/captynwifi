@@ -2990,9 +2990,34 @@ async function checkPromo(): Promise<boolean> {
 // Tenants-only promo: check first, quietly. A tenant in good standing gets
 // the free-access screen; everyone else keeps the normal packages, and a
 // tenant with something overdue is told why (it stays until dismissed).
-async function claimTenantsOnlyPromo(promo, { move = false } = {}): Promise<boolean> {
+async function claimTenantsOnlyPromo(
+  promo: any,
+  options: { move?: boolean; identityNumber?: string } = {}
+): Promise<boolean> {
+  const move = Boolean(options.move);
+  const verifiedIdentity = String(options.identityNumber ?? promoIdentityNumber.value).trim();
   const mac = state.hotspot?.mac;
   if (!mac) return false;
+
+  const buildingName = promo.tenantsOnly.buildingName || "Village Inn";
+  pendingTenantsOnlyPromo = promo;
+  if (workspaceEl) workspaceEl.classList.add("hidden");
+  if (introRowEl) introRowEl.classList.add("hidden");
+  access.classList.add("hidden");
+  promoHeading.textContent = promo.heading || `Thank you, ${buildingName}`;
+  promoMessage.textContent = promo.message || `Free access for ${buildingName} tenants with rent, utilities, and deposit fully paid.`;
+  promoNote.textContent = "";
+  promoIdentityForm.classList.remove("hidden");
+  promoSection.classList.remove("hidden");
+  promoSection.scrollIntoView({ behavior: "smooth", block: "start" });
+  startPromoCountdown(promo.endsAt);
+
+  if (!verifiedIdentity) {
+    promoStatus.textContent = "Enter the ID or passport number registered in Housing.";
+    return true;
+  }
+  promoStatus.textContent = "Checking your Housing account...";
+
   let payload;
   const token = accountToken();
   try {
@@ -3003,8 +3028,6 @@ async function claimTenantsOnlyPromo(promo, { move = false } = {}): Promise<bool
     });
     payload = await response.json().catch(() => ({}));
     if (!response.ok) {
-      // Paying what's overdue unlocks it straight away: Check again asks
-      // Housing afresh, no reload needed.
       // The house's one free device is elsewhere: offer to move it here.
       if (payload.code === "promo_on_other_device" && payload.error) {
         showError(payload.error, {
@@ -3017,7 +3040,6 @@ async function claimTenantsOnlyPromo(promo, { move = false } = {}): Promise<bool
         showError(payload.error, { action: { label: "Enter a code", run: openDeviceCodeForm } });
         return false;
       }
-      // Not a tenant on this number: a Housing app code links the right one.
       if (payload.code === "not_a_tenant" && payload.error) {
         showError(payload.error, { action: { label: "Enter a code", run: openDeviceCodeForm } });
         return false;
@@ -3032,17 +3054,17 @@ async function claimTenantsOnlyPromo(promo, { move = false } = {}): Promise<bool
         promoIdentityNumber.focus();
         return false;
       }
-      // Something owed (rent, utilities, deposit) or Housing didn't answer:
-      // say why, and Check again asks afresh once it's paid. Any other
-      // refusal still shows its reason -- never a silent no.
       if (payload.error) {
         const retry = ["rent_overdue", "utilities_overdue", "deposit_due", "housing_unavailable"].includes(payload.code);
         const actionLabel = payload.code === "deposit_due" ? "Confirm deposit" : "Check again";
-        showError(payload.error, retry ? { action: { label: actionLabel, run: () => { clearError(); void claimTenantsOnlyPromo(promo); } } } : {});
+        showError(payload.error, retry
+          ? { action: { label: actionLabel, run: () => { clearError(); void claimTenantsOnlyPromo(promo, { identityNumber: verifiedIdentity }); } } }
+          : {});
       }
       return false;
     }
   } catch (_error) {
+    promoStatus.textContent = "Housing could not check your account. Try again shortly.";
     return false;
   }
 
