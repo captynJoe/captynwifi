@@ -84,7 +84,7 @@ export function promoGateResult(buildingName: string, phone: string | null, stan
     return {
       allowed: false,
       code: "deposit_due",
-      message: `${house} has an outstanding deposit. Complete the deposit payment in the CAPTYN Housing app, then tap Confirm deposit here to recheck your account and unlock this free WiFi offer.`
+      message: `${house}'s deposit has an outstanding balance. Complete the deposit payment in the CAPTYN Housing app, then tap Confirm deposit here to recheck your account and unlock this free WiFi offer.`
     };
   }
   if (standing.reason === "identity_mismatch") {
