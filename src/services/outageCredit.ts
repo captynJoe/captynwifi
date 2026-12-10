@@ -401,10 +401,19 @@ async function accountingOutageCohort(
   now: Date,
   graceSeconds: number
 ): Promise<AccountingOutageCohort> {
+  // Sessions the stale sweep closed count too (radiusSqlWorker closes a row
+  // the router no longer lists after two minutes, so a reboot doesn't lock
+  // customers out of their own package). The sweep stops a row at its last
+  // activity, so it still shows when the customer went silent; looking back
+  // twice the grace keeps the window the old ten-minute sweep gave.
+  const recentlySwept = new Date(now.getTime() - 2 * graceSeconds * 1000);
   const rows = await tx.$queryRaw<AccountingSessionObservation[]>`
     SELECT r.username, coalesce(r.acctupdatetime, r.acctstarttime) as "lastActivityAt"
     FROM radacct r
-    WHERE r.acctstoptime IS NULL
+    WHERE (
+        r.acctstoptime IS NULL
+        OR (r.acctterminatecause = 'Stale-Session' AND r.acctstoptime > ${recentlySwept})
+      )
       AND EXISTS (
         SELECT 1 FROM "WifiEntitlement" e
         WHERE e.username = r.username AND e.status = 'active'

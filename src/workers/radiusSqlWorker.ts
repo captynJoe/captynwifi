@@ -5,7 +5,7 @@ import { prisma } from "../prisma.js";
 import { applyRadiusProjectionRows, hasOtherActiveEntitlement } from "../services/radiusSqlApply.js";
 import { applyOutageCredit, evaluateAccountingOutage, resumePausedEntitlements, touchOutageHeartbeat } from "../services/outageCredit.js";
 import { activateDuePromos, endPromo, getActivePromo } from "../services/promo.js";
-import { kickHotspotUser, kickPppoeUser } from "../services/routeros.js";
+import { kickHotspotUser, kickPppoeUser, listActiveHotspotSessions } from "../services/routeros.js";
 import { sweepExpiredSessions, sweepHotspotCookies } from "../services/cookieSweep.js";
 import { runAutoReconnect } from "../services/autoReconnect.js";
 import { collectDevices, pruneDeviceHistory } from "../services/deviceCollector.js";
@@ -258,16 +258,31 @@ async function endExpiredPromo() {
 
 // Simultaneous-Use counts radacct rows with no stop time, so a session the
 // router never closed (power cut, no Accounting-Stop) would hold a device
-// slot for good. Close sessions that have missed several interim updates --
-// only while other sessions are still reporting, so a network outage that
-// silences everything doesn't mass-close live sessions.
+// slot for good. Compare stale CAPTYN WiFi rows with RouterOS's current
+// active list. This also handles a router restart, where every session is
+// stale and there is no newly reporting customer to trigger cleanup. Do
+// nothing if RouterOS cannot be queried: accounting silence alone is not
+// enough evidence that sessions ended.
 async function closeStaleSessions() {
+  const activeSessions = await listActiveHotspotSessions();
+  if (!activeSessions) return 0;
+
+  const activePairs = activeSessions.map(({ user, deviceMac }) => Prisma.sql`(
+    radacct.username = ${user}
+    AND upper(radacct.callingstationid) = ${deviceMac}
+  )`);
+  const activeFilter = activePairs.length
+    ? Prisma.sql`AND NOT (${Prisma.join(activePairs, " OR ")})`
+    : Prisma.empty;
+
   return prisma.$executeRaw`
     UPDATE radacct
-    SET acctstoptime = coalesce(acctupdatetime, acctstarttime), acctterminatecause = 'Stale-Session'
-    WHERE acctstoptime IS NULL
-      AND coalesce(acctupdatetime, acctstarttime) < now() - interval '10 minutes'
-      AND EXISTS (SELECT 1 FROM radacct WHERE coalesce(acctupdatetime, acctstarttime) > now() - interval '5 minutes')
+    SET acctstoptime = coalesce(radacct.acctupdatetime, radacct.acctstarttime), acctterminatecause = 'Stale-Session'
+    FROM "WifiEntitlement" entitlement
+    WHERE radacct.username = entitlement.username
+      AND radacct.acctstoptime IS NULL
+      AND coalesce(radacct.acctupdatetime, radacct.acctstarttime) < now() - interval '2 minutes'
+      ${activeFilter}
   `;
 }
 
@@ -286,9 +301,9 @@ async function tick() {
   await activateScheduledPromo();
   await endExpiredPromo();
   // Detect and snapshot a silent-session outage before stale-session cleanup.
-  // Cleanup closes old radacct rows as soon as any client is reporting again;
-  // if it runs first, it erases the stale cohort needed to identify who was
-  // online before the outage and can suppress their time restoration.
+  // Cleanup closes rows the router no longer lists after two minutes, well
+  // before the outage grace; the outage check also counts rows it closed
+  // recently (see accountingOutageCohort), so a reboot still restores time.
   const accounting = await evaluateAccountingOutage(prisma);
   if (accounting.paused) {
     console.log(`Paused ${accounting.pausedCount} active WiFi entitlement(s): a shared customer-path outage was inferred from the RADIUS session cohort; router probe status is recorded separately`);
