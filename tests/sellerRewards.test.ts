@@ -61,3 +61,10 @@ test("weeks follow Nairobi time", () => {
   assert.equal(nairobiWeek(new Date("2026-11-29T22:30:00Z")), "2026-W49");
   assert.equal(nairobiWeek(new Date("2027-01-01T08:00:00Z")), "2026-W53");
 });
+
+test("first rewards only count a first listing or sale after linking", () => {
+  const before = standing({ linkedAt: hoursAgo(10), firstPublishedAt: hoursAgo(30), firstCompletedSaleAt: hoursAgo(20) });
+  assert.deepEqual(decideSellerRewards({ standing: before, settings, now, granted: new Set() }), []);
+  const after = standing({ linkedAt: hoursAgo(40), firstPublishedAt: hoursAgo(30), firstCompletedSaleAt: hoursAgo(20) });
+  assert.deepEqual(kinds(decideSellerRewards({ standing: after, settings, now, granted: new Set() })), ["first_listing|", "first_sale|"]);
+});

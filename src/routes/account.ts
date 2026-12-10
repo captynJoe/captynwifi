@@ -97,7 +97,7 @@ accountRouter.post("/link-code", siteLimit, linkCodeLimit, async (req, res, next
     const deviceMac = normalizeDeviceMac(typeof req.body?.deviceMac === "string" ? req.body.deviceMac : null);
     const record = await redeemLinkCode(prisma, String(req.body?.code ?? ""), deviceMac);
     const { token, expiresAt } = await createAccountSession(prisma, record.phone, deviceMac);
-    const linkReward = await rewardHousingLink(prisma, record.phone).catch((error) => {
+    const linkReward = await rewardHousingLink(prisma, record.phone, record.buildingId).catch((error) => {
       console.error("Link reward failed:", error);
       return null;
     });
@@ -201,6 +201,14 @@ accountRouter.get("/me", siteLimit, async (req, res, next) => {
         login: { username: e.username, password: e.cleartextSecret }
       };
     }));
+    // A house that had something overdue when it was linked gets its linking
+    // reward here, the first time it's clear. Only declined phones ask Housing.
+    const declined = await prisma.wifiLinkReward.findFirst({ where: { phone: session.phone, outcome: "declined_overdue" }, select: { buildingId: true } });
+    if (declined) {
+      await rewardHousingLink(prisma, session.phone, declined.buildingId).catch((error) => {
+        console.error("Link reward retry failed:", error);
+      });
+    }
     const credits = await prisma.wifiCredit.findMany({
       where: { customerPhone: session.phone, consumedAt: null, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
       orderBy: { createdAt: "desc" },

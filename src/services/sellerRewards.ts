@@ -48,7 +48,8 @@ export function sellerRewardsConfigured() {
 // Format shared with captyn.shop (byg-global/src/lib/wifiSellerLink.ts):
 //   base64url(JSON {"p": "<2547…>", "e": <expiry ms>}) + "." + base64url(HMAC-SHA256)
 
-export const SELLER_LINK_TTL_MS = 24 * 3600 * 1000;
+// Opened straight away by the portal; an hour leaves time to sign up first.
+export const SELLER_LINK_TTL_MS = 3600 * 1000;
 
 export function signSellerLinkToken(phone: string, expiresAtMs: number, secret: string): string {
   const payload = Buffer.from(JSON.stringify({ p: phone, e: expiresAtMs })).toString("base64url");
@@ -65,6 +66,9 @@ export function sellerLinkUrl(phone: string, now = Date.now()): string {
 
 export type ShopSellerStanding = {
   linked: boolean;
+  // When captyn.shop tied this phone to the seller account (older captyn.shop
+  // builds don't send it).
+  linkedAt?: string | null;
   firstPublishedAt: string | null;
   firstPublishedStillUp: boolean;
   onSaleNow: boolean;
@@ -118,10 +122,15 @@ export function decideSellerRewards(input: {
   if (!settings.enabled || !standing.linked) return [];
   const decisions: SellerRewardDecision[] = [];
   const firstPublished = standing.firstPublishedAt ? Date.parse(standing.firstPublishedAt) : NaN;
+  const firstSale = standing.firstCompletedSaleAt ? Date.parse(standing.firstCompletedSaleAt) : NaN;
+  // "First" rewards are for a first listing or sale after linking: a seller
+  // who was already selling can't link and be paid for past work.
+  const linkedAt = standing.linkedAt ? Date.parse(standing.linkedAt) : NaN;
+  const sinceLink = (at: number) => Number.isFinite(at) && (!Number.isFinite(linkedAt) || at >= linkedAt);
 
   if (
     settings.firstListingHours > 0 &&
-    Number.isFinite(firstPublished) &&
+    sinceLink(firstPublished) &&
     standing.firstPublishedStillUp &&
     now.getTime() - firstPublished >= settings.firstListingHoldHours * HOUR_MS &&
     !granted.has("first_listing|")
@@ -129,7 +138,7 @@ export function decideSellerRewards(input: {
     decisions.push({ kind: "first_listing", period: "", hours: settings.firstListingHours });
   }
 
-  if (settings.firstSaleHours > 0 && standing.firstCompletedSaleAt && !granted.has("first_sale|")) {
+  if (settings.firstSaleHours > 0 && sinceLink(firstSale) && !granted.has("first_sale|")) {
     decisions.push({ kind: "first_sale", period: "", hours: settings.firstSaleHours });
   }
 
@@ -163,15 +172,13 @@ const ACTIVATE_WITHIN_MS = 30 * 24 * 3600 * 1000;
 const LINK_ACTIVE_DAYS = 180;
 const CHECKS_PER_CYCLE = 50;
 
+// The house this phone rents, or null for someone who isn't a tenant. Throws
+// when Housing can't be asked, so the cycle waits rather than paying a second
+// phone in a house that has already had its reward.
 async function houseKeyFor(phone: string): Promise<string | null> {
   if (!housingConfigured()) return null;
-  try {
-    const standing = await fetchHousingStanding(config.housing.promoBuildingId, phone);
-    return standing.houseNumber ? `${config.housing.promoBuildingId}:${standing.houseNumber}` : null;
-  } catch {
-    // Housing can't be asked: the reward still goes to this phone.
-    return null;
-  }
+  const standing = await fetchHousingStanding(config.housing.promoBuildingId, phone);
+  return standing.houseNumber ? `${config.housing.promoBuildingId}:${standing.houseNumber}` : null;
 }
 
 export async function runSellerRewardCycle(prisma: PrismaClient, now = new Date()) {
@@ -199,12 +206,20 @@ export async function runSellerRewardCycle(prisma: PrismaClient, now = new Date(
 
     const existing = await prisma.wifiSellerReward.findMany({ where: { phone: link.phone }, select: { kind: true, period: true } });
     const granted = new Set(existing.map((reward) => `${reward.kind}|${reward.period}`));
-    const decisions = decideSellerRewards({ standing, settings, now, granted });
+    let decisions = decideSellerRewards({ standing, settings, now, granted });
     if (decisions.length === 0) continue;
 
-    const houseKey = settings.onePerHouse && decisions.some((decision) => decision.kind !== "weekly")
-      ? await houseKeyFor(link.phone)
-      : null;
+    let houseKey: string | null = null;
+    if (settings.onePerHouse && decisions.some((decision) => decision.kind !== "weekly")) {
+      try {
+        houseKey = await houseKeyFor(link.phone);
+      } catch (error) {
+        // One-per-house rewards wait for the next check; the weekly one
+        // doesn't depend on the house.
+        console.warn("Seller rewards: CAPTYN Housing check failed:", error instanceof Error ? error.message : error);
+        decisions = decisions.filter((decision) => decision.kind === "weekly");
+      }
+    }
 
     for (const decision of decisions) {
       // One first-listing and one first-sale reward per house: a second

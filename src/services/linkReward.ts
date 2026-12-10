@@ -7,8 +7,9 @@ import { getSellerRewardSettings } from "./sellerRewards.js";
 // Confirming a Village Inn tenant's phone in My WiFi links it to their house.
 // The first link of each tenancy earns free hours (12 unless changed on the
 // admin Promo page, with the seller rewards), as a credit the tenant
-// activates on the device they choose -- only if nothing is overdue at that
-// moment. Either way the outcome is recorded, so it's decided once.
+// activates on the device they choose -- once nothing is overdue. A tenancy
+// that had something overdue is recorded as declined and gets the reward the
+// first time it's checked again with everything paid (My WiFi checks on load).
 
 export const LINK_REWARD_SECONDS = 12 * 3600;
 const ACTIVATE_WITHIN_MS = 30 * 24 * 3600 * 1000;
@@ -23,12 +24,18 @@ export function linkRewardOutcome(standing: Pick<HousingStanding, "eligible">): 
   return standing.eligible ? "granted" : "declined_overdue";
 }
 
-// Best effort: a failed Housing check never blocks confirming the phone.
-export async function rewardHousingLink(prisma: PrismaClient, phone: string): Promise<LinkRewardResult | null> {
+// Best effort: a failed Housing check never blocks confirming the phone. A
+// Housing link code names its building; a phone confirmed by SMS is checked
+// against the promo building.
+export async function rewardHousingLink(
+  prisma: PrismaClient,
+  phone: string,
+  buildingId = config.housing.promoBuildingId
+): Promise<LinkRewardResult | null> {
   if (!housingConfigured()) return null;
   let standing: HousingStanding;
   try {
-    standing = await fetchHousingStanding(config.housing.promoBuildingId, phone);
+    standing = await fetchHousingStanding(buildingId, phone);
   } catch (error) {
     console.warn("Link reward: Housing check failed:", error instanceof Error ? error.message : error);
     return null;
@@ -40,12 +47,22 @@ export async function rewardHousingLink(prisma: PrismaClient, phone: string): Pr
   let reward;
   try {
     reward = await prisma.wifiLinkReward.create({
-      data: { tenancyId, buildingId: config.housing.promoBuildingId, houseNumber, phone, outcome }
+      data: { tenancyId, buildingId, houseNumber, phone, outcome }
     });
   } catch (error) {
-    // Unique tenancyId: this tenancy has already had its one go.
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return { status: "already", houseNumber };
-    throw error;
+    if (!(error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")) throw error;
+    // Unique tenancyId: decided before. Only a declined one can still turn
+    // into the reward, once, now that nothing is overdue.
+    if (outcome !== "granted") {
+      const previous = await prisma.wifiLinkReward.findUnique({ where: { tenancyId }, select: { outcome: true } });
+      return previous?.outcome === "declined_overdue" ? { status: "declined_overdue", houseNumber } : { status: "already", houseNumber };
+    }
+    const claimed = await prisma.wifiLinkReward.updateMany({
+      where: { tenancyId, outcome: "declined_overdue" },
+      data: { outcome: "granted", phone, houseNumber }
+    });
+    if (claimed.count !== 1) return { status: "already", houseNumber };
+    reward = await prisma.wifiLinkReward.findUniqueOrThrow({ where: { tenancyId } });
   }
   if (outcome === "declined_overdue") return { status: "declined_overdue", houseNumber };
 

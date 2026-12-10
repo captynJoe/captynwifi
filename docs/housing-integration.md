@@ -19,42 +19,24 @@ CAPTYN Wi-Fi owns:
 - MikroTik/RouterOS control-plane actions
 - session disconnect/CoA workflows
 
-## First Integration
+## Integration surface
 
-When Housing confirms a Wi-Fi payment, call:
+Housing calls these with `x-captyn-wifi-token: <CAPTYN_WIFI_INTEGRATION_TOKEN>`.
+Everything that reads or changes entitlements is scoped to the building's site
+(`/housing/sites/:siteId/...`), so the token can't touch another site's
+customers.
 
-```http
-POST /api/integrations/housing/payments/confirmed
-x-captyn-wifi-token: <CAPTYN_WIFI_INTEGRATION_TOKEN>
-content-type: application/json
-```
+- `POST /api/integrations/housing/link-codes`: "Get free WiFi" one-time code
+- `GET /api/integrations/housing/sites/:siteId/plans`
+- `GET /api/integrations/housing/sites/:siteId/entitlements`
+- `GET /api/integrations/housing/sites/:siteId/sessions`
+- `GET /api/integrations/housing/sites/:siteId/entitlements/:id/usage`
+- `POST /api/integrations/housing/sites/:siteId/vouchers/bulk`
+- `POST /api/integrations/housing/sites/:siteId/entitlements/:id/revoke`
 
-```json
-{
-  "sourceReference": "WIFI-1785555012345-000042",
-  "providerReference": "MPESA-ABC123",
-  "site": {
-    "id": "CAPTYN-BLDG-00002",
-    "name": "Village Inn"
-  },
-  "package": {
-    "id": "day_24",
-    "name": "Day Pass",
-    "hours": 24,
-    "priceKsh": 120,
-    "rateLimit": "3M/10M 5M/15M 3M/10M 20/20",
-    "deviceLimit": 1,
-    "enabled": true
-  },
-  "customerPhone": "+254712345678",
-  "deviceMac": "AA:BB:CC:DD:EE:FF",
-  "amountKsh": 120,
-  "confirmedAt": "2026-08-01T00:00:00.000Z"
-}
-```
-
-The response contains the `WifiEntitlement` and pending `WifiRadiusProjection`.
-The next worker should project those JSON attributes into FreeRADIUS SQL tables.
+Housing doesn't sell WiFi or forward payments: residents buy on the WiFi
+portal. The old `payments/confirmed` and `packages/sync` endpoints were removed
+because nothing called them and they could create access for any phone.
 
 ## Why Separate
 

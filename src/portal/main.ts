@@ -2739,7 +2739,7 @@ async function redeemHousingLinkCode(code: string) {
       return;
     }
     const note = reward?.status === "declined_overdue"
-      ? `House ${house} linked. It has something overdue, so the free hours weren't given. Offers unlock once it's clear.`
+      ? `House ${house} linked. Clear what's overdue in the CAPTYN Housing app to get your free hours.`
       : `House ${house} linked. Village Inn offers will reach this device.`;
     setConnectState(voucherLoginStatus, voucherLoginForm, "connected", note);
     void loadAccountCredits();
