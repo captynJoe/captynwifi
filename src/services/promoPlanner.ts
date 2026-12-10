@@ -257,9 +257,12 @@ async function computeTenantReach(prisma: PrismaClient): Promise<TenantReach> {
         const standing = await fetchHousingStanding(config.housing.promoBuildingId, phone);
         checked += 1;
         if (standing.eligible) counts.eligible += 1;
-        else if (standing.reason === "rent_overdue") counts.rentOverdue += 1;
-        else if (standing.reason === "utilities_overdue") counts.utilitiesOverdue += 1;
-        else if (standing.reason === "deposit_due") counts.depositOverdue += 1;
+        else {
+          const blockers = standing.blockers?.length ? standing.blockers : [standing.reason];
+          if (blockers.includes("rent_overdue")) counts.rentOverdue += 1;
+          if (blockers.includes("utilities_overdue")) counts.utilitiesOverdue += 1;
+          if (blockers.includes("deposit_due")) counts.depositOverdue += 1;
+        }
       } catch { /* Housing didn't answer for this one: not counted */ }
     }));
   }

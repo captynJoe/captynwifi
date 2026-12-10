@@ -9,7 +9,7 @@ import { config } from "../config.js";
 // never the stored ID or amounts.
 
 export type HousingStandingReason = "good_standing" | "rent_overdue" | "utilities_overdue" | "deposit_due" | "not_a_tenant" | "identity_mismatch";
-export type HousingStanding = { eligible: boolean; reason: HousingStandingReason; houseNumber?: string; tenancyId?: string };
+export type HousingStanding = { eligible: boolean; reason: HousingStandingReason; blockers?: HousingStandingReason[]; houseNumber?: string; tenancyId?: string };
 
 const PHONE_LOOKBACK_DAYS = 60;
 const CACHE_MS = 2 * 60 * 1000;
@@ -73,26 +73,29 @@ export function promoGateResult(buildingName: string, phone: string | null, stan
   const house = standing.houseNumber ? `House ${standing.houseNumber}` : "Your house";
   // Each says what to do: pay in the CAPTYN Housing app (where the amounts
   // are -- WiFi never sees them), then Check again unlocks it at once.
-  const payThen = "Pay it in the CAPTYN Housing app, then tap Check again.";
-  if (standing.reason === "rent_overdue") {
-    return { allowed: false, code: "rent_overdue", message: `${house} has overdue rent, so this offer isn't available yet. ${payThen}` };
-  }
-  if (standing.reason === "utilities_overdue") {
-    return { allowed: false, code: "utilities_overdue", message: `${house} has an overdue utility bill, so this offer isn't available yet. ${payThen}` };
-  }
-  if (standing.reason === "deposit_due") {
-    return {
-      allowed: false,
-      code: "deposit_due",
-      message: `${house}'s deposit has an outstanding balance. Complete the deposit payment in the CAPTYN Housing app, then tap Confirm deposit here to recheck your account and unlock this free WiFi offer.`
-    };
-  }
   if (standing.reason === "identity_mismatch") {
     return {
       allowed: false,
       code: "identity_mismatch",
       message: `That ID doesn't match the tenancy linked to this phone. Check the number or ask management to update it in CAPTYN Housing.`
     };
+  }
+  const blockerMessages: Partial<Record<HousingStandingReason, string>> = {
+    rent_overdue: `${house} has overdue rent`,
+    utilities_overdue: `${house} has an overdue utility bill`,
+    deposit_due: `${house} has an outstanding agreed deposit balance`
+  };
+  const blockers = standing.blockers?.length ? standing.blockers : [standing.reason];
+  const explanations = blockers.map((reason) => blockerMessages[reason]).filter((message): message is string => Boolean(message));
+  if (explanations.length) {
+    const code = blockers[0] === "rent_overdue" || blockers[0] === "utilities_overdue" || blockers[0] === "deposit_due"
+      ? blockers[0]
+      : standing.reason;
+    const depositOnly = explanations.length === 1 && blockers[0] === "deposit_due";
+    const next = depositOnly
+      ? "Complete the deposit payment in the CAPTYN Housing app, then tap Confirm deposit here."
+      : "Clear all listed balances in the CAPTYN Housing app, then tap Check again.";
+    return { allowed: false, code, message: `${explanations.join("; ")}. This offer isn't available yet. ${next}` };
   }
   return { allowed: false, code: "not_a_tenant", message: `This offer is for ${buildingName} tenants, and this phone's M-PESA number isn't on a ${buildingName} tenancy. Renting here with another number? In the CAPTYN Housing app, tap Get free WiFi, then enter the code here.` };
 }
