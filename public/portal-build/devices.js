@@ -367,7 +367,7 @@ codeForm.addEventListener("submit", async (event) => {
         if (reward?.status === "granted")
             homeStatus.textContent = `House ${reward.houseNumber} linked. ${reward.hours} hours of free WiFi is waiting below.`;
         else if (reward?.status === "declined_overdue")
-            homeStatus.textContent = `House ${reward.houseNumber} linked. It has something overdue, so the linking reward wasn't given. Offers unlock once it's clear.`;
+            homeStatus.textContent = `House ${reward.houseNumber} linked. Clear what's overdue in the CAPTYN Housing app to get your free hours.`;
         else if (reward?.houseNumber)
             homeStatus.textContent = `House ${reward.houseNumber} linked.`;
     }
