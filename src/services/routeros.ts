@@ -926,16 +926,21 @@ export async function routerSetupHealth(): Promise<RouterSetupCheck[]> {
     await client.connect();
     await client.login();
     const checks: RouterSetupCheck[] = [];
-    const tree = sentencesToRows(await client.command(["/queue/tree/print", "=stats="])).find((q) => q.name === FAIR_SHARE_QUEUE);
-    checks.push(tree
-      ? { name: "Fair queue", ok: tree.disabled !== "true", detail: `${Math.round(Number(tree["max-limit"]) / 1_000_000)} Mbps limit, ${(Number(tree.rate) / 1_000_000).toFixed(1)} Mbps now${tree.disabled === "true" ? ", DISABLED" : ""}` }
-      : { name: "Fair queue", ok: false, detail: "missing (docs/fair-share.rsc)" });
+    const trees = sentencesToRows(await client.command(["/queue/tree/print", "=stats="]));
+    const lines = config.routeros.wanLines;
+    lines.forEach((line, index) => {
+      const name = lines.length > 1 ? `Fair queue (${line.label})` : "Fair queue";
+      const tree = trees.find((q) => q.name === fairShareQueueName(line, index));
+      checks.push(tree
+        ? { name, ok: tree.disabled !== "true", detail: `${Math.round(Number(tree["max-limit"]) / 1_000_000)} Mbps limit, ${(Number(tree.rate) / 1_000_000).toFixed(1)} Mbps now${tree.disabled === "true" ? ", DISABLED" : ""}` }
+        : { name, ok: false, detail: `missing (${index === 0 ? "docs/fair-share.rsc" : "docs/dual-wan.rsc"})` });
+    });
     const marks = sentencesToRows(await client.command(["/ip/firewall/mangle/print", "=stats="])).filter((m) => /CAPTYN fair share/.test(m.comment || ""));
     const activeMarks = marks.filter((m) => m.disabled !== "true");
     checks.push({
       name: "Traffic marking",
-      ok: activeMarks.length >= 2 && activeMarks.some((m) => Number(m.packets) > 0),
-      detail: activeMarks.length >= 2 ? `${activeMarks.length} rules, ${activeMarks.reduce((n, m) => n + Number(m.packets || 0), 0).toLocaleString()} packets marked` : `${activeMarks.length} of 2 rules active`
+      ok: activeMarks.length >= 2 * lines.length && activeMarks.some((m) => Number(m.packets) > 0),
+      detail: activeMarks.length >= 2 * lines.length ? `${activeMarks.length} rules, ${activeMarks.reduce((n, m) => n + Number(m.packets || 0), 0).toLocaleString()} packets marked` : `${activeMarks.length} of ${2 * lines.length} rules active`
     });
     const watchdog = sentencesToRows(await client.command(["/tool/netwatch/print", "=.proplist=host,status,disabled"])).find((n) => n.host === "10.8.0.6");
     checks.push(watchdog
@@ -951,16 +956,23 @@ export async function routerSetupHealth(): Promise<RouterSetupCheck[]> {
 
 export const FAIR_SHARE_QUEUE = "captyn-fair-down";
 
-// Sets the shared fair queue's ceiling (see docs/fair-share.rsc). Live change,
+// One fair queue per internet line (docs/dual-wan.rsc): customers stick to a
+// line, so each line is shared under its own ISP's limit. The first line
+// keeps the original queue name, so a one-line site is unchanged.
+export function fairShareQueueName(line: Pick<WanLine, "iface">, index: number) {
+  return index === 0 ? FAIR_SHARE_QUEUE : `${FAIR_SHARE_QUEUE}-${line.iface}`;
+}
+
+// Sets a fair queue's ceiling (see docs/fair-share.rsc). Live change,
 // nobody is disconnected. Returns the previous limit, or null when the queue
 // doesn't exist / the router didn't answer.
-export async function setFairShareLimit(mbps: number): Promise<{ previous: string; next: string } | null> {
+export async function setFairShareLimit(mbps: number, queueName = FAIR_SHARE_QUEUE): Promise<{ previous: string; next: string } | null> {
   if (missingRouterConfig()) return null;
   const client = new RouterOsApiClient();
   try {
     await client.connect();
     await client.login();
-    const rows = sentencesToRows(await client.command(["/queue/tree/print", "=.proplist=.id,name,max-limit", `?name=${FAIR_SHARE_QUEUE}`]));
+    const rows = sentencesToRows(await client.command(["/queue/tree/print", "=.proplist=.id,name,max-limit", `?name=${queueName}`]));
     const queue = rows[0];
     if (!queue?.[".id"]) return null;
     const next = `${Math.round(mbps)}M`;
@@ -973,16 +985,16 @@ export async function setFairShareLimit(mbps: number): Promise<{ previous: strin
   }
 }
 
-// The fair queue's current ceiling, e.g. "25M"; null = no queue / no answer.
-export async function getFairShareLimit(): Promise<string | null> {
+// A fair queue's current ceiling in Mbps; null = no queue / no answer.
+export async function getFairShareLimitMbps(queueName = FAIR_SHARE_QUEUE): Promise<number | null> {
   if (missingRouterConfig()) return null;
   const client = new RouterOsApiClient();
   try {
     await client.connect();
     await client.login();
-    const rows = sentencesToRows(await client.command(["/queue/tree/print", "=.proplist=name,max-limit", `?name=${FAIR_SHARE_QUEUE}`]));
+    const rows = sentencesToRows(await client.command(["/queue/tree/print", "=.proplist=name,max-limit", `?name=${queueName}`]));
     const limit = Number(rows[0]?.["max-limit"]);
-    return Number.isFinite(limit) && limit > 0 ? `${Math.round(limit / 1_000_000)} Mbps` : null;
+    return Number.isFinite(limit) && limit > 0 ? Math.round(limit / 1_000_000) : null;
   } catch {
     return null;
   } finally {
@@ -990,21 +1002,39 @@ export async function getFairShareLimit(): Promise<string | null> {
   }
 }
 
+// The fair queue's current ceiling for display, e.g. "25 Mbps".
+export async function getFairShareLimit(queueName = FAIR_SHARE_QUEUE): Promise<string | null> {
+  const mbps = await getFairShareLimitMbps(queueName);
+  return mbps === null ? null : `${mbps} Mbps`;
+}
+
 export type FairShareSample = { limitMbps: number; rateMbps: number; queuedBytes: number; pingMs: number | null };
 
-// One look at the fair queue and the line: the queue's limit, what it's
+// One look at a line's fair queue and the line: the queue's limit, what it's
 // passing, its backlog, and the router's ping to 1.1.1.1 (through the ISP,
 // not through our queue -- router traffic isn't in it). Low ping with a full
 // queue = our queue is the bottleneck; rising ping = the ISP line is full.
-export async function sampleFairShare(): Promise<FairShareSample | null> {
+// With a routing table, the ping goes out through THAT line (from its own
+// address, like its speed test), so each ISP is judged on its own.
+export async function sampleFairShare(line?: WanLine, queueName = FAIR_SHARE_QUEUE): Promise<FairShareSample | null> {
   if (missingRouterConfig()) return null;
   const client = new RouterOsApiClient();
   try {
     await client.connect();
     await client.login();
-    const tree = sentencesToRows(await client.command(["/queue/tree/print", "=stats="])).find((q) => q.name === FAIR_SHARE_QUEUE);
+    const tree = sentencesToRows(await client.command(["/queue/tree/print", "=stats="])).find((q) => q.name === queueName);
     if (!tree) return null;
-    const pings = sentencesToRows(await client.command(["/ping", "=address=1.1.1.1", "=count=3", "=interval=0.2"], 8000))
+    let source: string[] = [];
+    if (line?.table) {
+      const address = sentencesToRows(await client.command(["/ip/address/print", "=.proplist=address", `?interface=${line.iface}`]))[0]?.address?.split("/")[0];
+      if (!address) {
+        // The line is down: no ping to judge it by.
+        return { limitMbps: Math.round(Number(tree["max-limit"]) / 1_000_000), rateMbps: Number(tree.rate) / 1_000_000, queuedBytes: Number(tree["queued-bytes"]) || 0, pingMs: null };
+      }
+      await ensureProbeRule(client, line, address);
+      source = [`=src-address=${address}`];
+    }
+    const pings = sentencesToRows(await client.command(["/ping", "=address=1.1.1.1", "=count=3", "=interval=0.2", ...source], 8000))
       .map((row) => parseRouterDurationMs(row.time)).filter((ms): ms is number => ms !== null);
     return {
       limitMbps: Math.round(Number(tree["max-limit"]) / 1_000_000),

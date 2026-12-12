@@ -1,6 +1,6 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { config } from "../config.js";
-import { getFairShareLimit, probeLines, sampleFairShare, setFairShareLimit, type FairShareSample, type LineReading } from "./routeros.js";
+import { fairShareQueueName, getFairShareLimitMbps, probeLines, sampleFairShare, setFairShareLimit, type FairShareSample, type LineReading } from "./routeros.js";
 
 // Pure: the fair queue's ceiling for a measured line speed. 90% keeps the
 // queue at the router (not the ISP), so the router decides who gets what.
@@ -74,34 +74,84 @@ export function mbps(bytes: number, seconds: number) {
   return seconds > 0 ? Math.round(((bytes * 8) / seconds / 1_000_000) * 10) / 10 : null;
 }
 
+// Pure: one line's reading from a stored probe (lines JSON by port). Rows
+// from before per-line readings count as the first line on a one-line site.
+type StoredProbe = { probeMbps: number | null; totalMbps: number | null; lines: unknown };
+export function lineReadingFor(row: StoredProbe, iface: string, index: number, singleLine: boolean): { testMbps: number | null; totalMbps: number | null; linkMbps: number | null } | null {
+  const stored = Array.isArray(row.lines) ? (row.lines as LineReading[]).find((line) => line?.iface === iface) : undefined;
+  if (stored) return { testMbps: stored.testMbps ?? null, totalMbps: stored.totalMbps ?? null, linkMbps: stored.linkMbps ?? null };
+  if (singleLine && index === 0 && !Array.isArray(row.lines)) return { testMbps: row.probeMbps, totalMbps: row.totalMbps, linkMbps: null };
+  return null;
+}
+
+// Pure: how to split customers between lines (PCC weights) for their
+// measured speeds, in at most 6 parts: [20, 40] -> [1, 2]. Customers stay on
+// their line (sticky), so this is applied by hand at a quiet hour when the
+// lines' speeds change -- changing it moves people mid-session.
+export function pccWeights(speedsMbps: number[], maxParts = 6): number[] {
+  const speeds = speedsMbps.map((value) => Math.max(0, value));
+  const sum = speeds.reduce((total, value) => total + value, 0);
+  if (speeds.length < 2 || sum <= 0) return speeds.map(() => 1);
+  let best = speeds.map(() => 1);
+  let bestError = Infinity;
+  for (let parts = speeds.length; parts <= maxParts; parts += 1) {
+    const weights = speeds.map((value) => Math.max(1, Math.round((value / sum) * parts)));
+    const total = weights.reduce((count, weight) => count + weight, 0);
+    if (total > maxParts) continue;
+    const error = speeds.reduce((sumError, value, i) => sumError + Math.abs(weights[i] / total - value / sum), 0);
+    if (error < bestError - 1e-9) {
+      best = weights;
+      bestError = error;
+    }
+  }
+  return best;
+}
+
 // force: an admin pressed "Test now" (Capacity page) -- run regardless of
 // the schedule (the route limits how often).
+//
+// Each internet line (config.routeros.wanLines) has its own fair queue,
+// guard and limit: customers stick to a line, so each is shared under its
+// own ISP's speed. One line = exactly the single-queue behaviour.
 export async function runIspProbe(prisma: PrismaClient, now = new Date(), { force = false } = {}) {
   if (!config.routeros.ispProbe && !force) return null;
-  const last = await prisma.wifiIspProbe.findFirst({ orderBy: { at: "desc" }, select: { at: true, totalMbps: true } });
+  const last = await prisma.wifiIspProbe.findFirst({ orderBy: { at: "desc" }, select: { at: true, totalMbps: true, probeMbps: true, lines: true } });
   if (!force && !ispProbeDue(now, last?.at ?? null)) return null;
-  let limitBefore: number | null = null;
+  const wanLines = config.routeros.wanLines;
+  const single = wanLines.length === 1;
+  const fair = config.routeros.fairShare;
+  // While a line's ISP is known to be capped (its guard saw it fill), opening
+  // its queue only lets everyone pile into the ISP's queue for the test, and
+  // its guard owns the limit: measure it as it is.
+  const plan = wanLines.map((line, index) => ({
+    line,
+    index,
+    queue: fairShareQueueName(line, index),
+    tag: single ? "" : ` (${line.label})`,
+    capped: recentIspCeiling(guardStateFor(line.iface), now.getTime()) !== null,
+    limitBefore: null as number | null
+  }));
   try {
     // Measure the LINE, not our own queue: while the fair queue is limiting
     // customers, "customers + one test download" only ever reads about the
     // current limit, so the limit chased itself downward (27 Nov: held at
     // 20-26 Mbps on a line giving 65). Open it for the test, let customers'
     // traffic grow into the room, then measure.
-    // While the ISP is known to be capped, opening the queue only lets
-    // everyone pile into the ISP's queue for the test; measure as it is.
-    const capped = recentIspCeiling(guardState, now.getTime()) !== null;
-    if (config.routeros.fairShare && capped) {
-      const current = Number(await getFairShareLimit());
-      limitBefore = Number.isFinite(current) && current > 0 ? Math.round(current / 1_000_000) : null;
-    } else if (config.routeros.fairShare) {
-      const opened = await setFairShareLimit(FAIR_SHARE_OPEN_MBPS);
-      const before = Number(opened?.previous);
-      limitBefore = Number.isFinite(before) && before > 0 ? Math.round(before / 1_000_000) : null;
-      await new Promise((resolve) => setTimeout(resolve, FAIR_SHARE_OPEN_SETTLE_MS));
+    if (fair) {
+      let opened = false;
+      for (const item of plan) {
+        if (item.capped) {
+          item.limitBefore = await getFairShareLimitMbps(item.queue);
+          continue;
+        }
+        const set = await setFairShareLimit(FAIR_SHARE_OPEN_MBPS, item.queue);
+        const before = Number(set?.previous);
+        item.limitBefore = Number.isFinite(before) && before > 0 ? Math.round(before / 1_000_000) : null;
+        opened ||= Boolean(set);
+      }
+      if (opened) await new Promise((resolve) => setTimeout(resolve, FAIR_SHARE_OPEN_SETTLE_MS));
     }
-    // Each internet line on its own (config.routeros.wanLines); the fair
-    // queue gets their sum. A line that fails to test counts as 0 here.
-    const lines = await probeLines(PROBE_URL, config.routeros.wanLines);
+    const lines = await probeLines(PROBE_URL, wanLines);
     const measuredLines = lines.filter((line) => line.totalMbps !== null);
     if (measuredLines.length === 0) throw new Error(lines.map((line) => `${line.label}: ${line.error ?? "no reading"}`).join("; "));
     const round1 = (value: number) => Math.round(value * 10) / 10;
@@ -111,32 +161,56 @@ export async function runIspProbe(prisma: PrismaClient, now = new Date(), { forc
     const probe = await prisma.wifiIspProbe.create({
       data: { probeMbps, customerMbps, totalMbps, lines: lines as unknown as object }
     });
-    if (config.routeros.fairShare && totalMbps !== null && capped) {
-      console.log(`Fair share: line ${totalMbps} Mbps during a known ISP cap; the guard keeps the limit under it`);
-    } else if (config.routeros.fairShare && totalMbps !== null) {
-      const recentPrevious = last?.totalMbps != null && now.getTime() - last.at.getTime() <= 45 * 60 * 1000 ? fairShareLimitMbps(last.totalMbps) : null;
+    if (fair) {
+      const recentLast = last?.totalMbps != null && now.getTime() - last.at.getTime() <= 45 * 60 * 1000 ? last : null;
       const week = await prisma.wifiIspProbe.findMany({
-        where: { at: { gte: new Date(now.getTime() - 7 * 86400 * 1000) }, probeMbps: { not: null } },
-        select: { probeMbps: true }
+        where: { at: { gte: new Date(now.getTime() - 7 * 86400 * 1000) }, totalMbps: { not: null } },
+        select: { probeMbps: true, totalMbps: true, lines: true }
       });
-      const roomy = testHadRoom(probeMbps, usualTestMbps(week.map((row) => row.probeMbps ?? 0)));
-      const target = decideFairShareLimit(limitBefore, fairShareLimitMbps(totalMbps), recentPrevious, roomy);
-      const set = await setFairShareLimit(target);
-      if (set) {
-        const held = target === limitBefore && fairShareLimitMbps(totalMbps) < target;
-        console.log(`Fair share: line ${totalMbps} Mbps, queue ${limitBefore ?? "?"}M -> ${set.next}${held ? (roomy ? " (held: the test ran at full speed, so the line had room)" : " (held: lowers need two tests in a row)") : ""}`);
-      } else console.warn("Fair share: queue captyn-fair-down not found or router unavailable");
+      for (const item of plan) {
+        const reading = lines.find((line) => line.iface === item.line.iface);
+        if (!reading || reading.totalMbps === null) {
+          // Can't measure this line: its queue stays open (or, under a known
+          // cap, as the guard set it). When unsure, never throttle.
+          console.warn(`Fair share${item.tag}: no reading (${reading?.error ?? "not tested"}); queue ${item.capped ? "kept under the ISP cap" : "left open"}`);
+          continue;
+        }
+        if (item.capped) {
+          console.log(`Fair share${item.tag}: line ${reading.totalMbps} Mbps during a known ISP cap; the guard keeps the limit under it`);
+          continue;
+        }
+        const previous = recentLast ? lineReadingFor(recentLast, item.line.iface, item.index, single) : null;
+        const recentPrevious = previous?.totalMbps != null ? fairShareLimitMbps(previous.totalMbps) : null;
+        const usual = usualTestMbps(week.map((row) => lineReadingFor(row, item.line.iface, item.index, single)?.testMbps ?? 0));
+        const roomy = testHadRoom(reading.testMbps, usual);
+        const candidate = fairShareLimitMbps(reading.totalMbps);
+        const target = decideFairShareLimit(item.limitBefore, candidate, recentPrevious, roomy);
+        const set = await setFairShareLimit(target, item.queue);
+        if (set) {
+          const held = target === item.limitBefore && candidate < target;
+          console.log(`Fair share${item.tag}: line ${reading.totalMbps} Mbps, queue ${item.limitBefore ?? "?"}M -> ${set.next}${held ? (roomy ? " (held: the test ran at full speed, so the line had room)" : " (held: lowers need two tests in a row)") : ""}`);
+        } else console.warn(`Fair share${item.tag}: queue ${item.queue} not found or router unavailable`);
+      }
+      if (!single && measuredLines.length === wanLines.length) {
+        const weights = pccWeights(wanLines.map((line) => lines.find((reading) => reading.iface === line.iface)?.totalMbps ?? 0));
+        const total = weights.reduce((sum, weight) => sum + weight, 0);
+        console.log(`Dual WAN: for these speeds, new customers split ${wanLines.map((line, i) => `${line.label} ${weights[i]}/${total}`).join(", ")} (docs/dual-wan.rsc, step 5)`);
+      }
     }
     return probe;
   } catch (error) {
-    // Can't measure the line: open the fair queue rather than keep a stale,
-    // possibly low limit. When unsure, never throttle -- but a line the guard
-    // has just seen capped by the ISP isn't "unsure": keep sharing it fairly.
-    if (config.routeros.fairShare && recentIspCeiling(guardState, now.getTime()) !== null) {
-      console.warn("Fair share: probe failed during a known ISP cap; queue kept as it is");
-    } else if (config.routeros.fairShare) {
-      const set = await setFairShareLimit(FAIR_SHARE_OPEN_MBPS);
-      if (set) console.warn(`Fair share: probe failed, queue opened ${set.previous} -> ${set.next}`);
+    // Can't measure: open the fair queues rather than keep a stale, possibly
+    // low limit. When unsure, never throttle -- but a line its guard has just
+    // seen capped by the ISP isn't "unsure": keep sharing it fairly.
+    if (fair) {
+      for (const item of plan) {
+        if (item.capped) {
+          console.warn(`Fair share${item.tag}: probe failed during a known ISP cap; queue kept as it is`);
+          continue;
+        }
+        const set = await setFairShareLimit(FAIR_SHARE_OPEN_MBPS, item.queue);
+        if (set) console.warn(`Fair share${item.tag}: probe failed, queue opened ${set.previous} -> ${set.next}`);
+      }
     }
     return prisma.wifiIspProbe.create({ data: { error: error instanceof Error ? error.message : String(error) } });
   }
@@ -147,16 +221,20 @@ export async function pruneIspProbes(prisma: PrismaClient, now = new Date()) {
 }
 
 // Watchdog run by the API process: if the RADIUS worker (which runs the
-// probes) hasn't measured the line for 70 minutes, open the fair queue so a
-// stuck worker can't leave everyone on a stale, low limit. The router's
-// Netwatch covers the whole server being unreachable (docs/fair-share.rsc).
+// probes) hasn't measured the line for 70 minutes, open every line's fair
+// queue so a stuck worker can't leave everyone on a stale, low limit. The
+// router's Netwatch covers the whole server being unreachable.
 export async function fairShareWatchdog(prisma: PrismaClient, now = new Date()) {
   if (!config.routeros.fairShare) return null;
   const lastGood = await prisma.wifiIspProbe.findFirst({ where: { totalMbps: { not: null } }, orderBy: { at: "desc" }, select: { at: true } });
   if (lastGood && now.getTime() - lastGood.at.getTime() < 70 * 60 * 1000) return null;
-  const set = await setFairShareLimit(FAIR_SHARE_OPEN_MBPS);
-  if (set && set.previous !== String(FAIR_SHARE_OPEN_MBPS * 1_000_000)) console.warn(`Fair share watchdog: no line measurement for 70 min, queue opened ${set.previous} -> ${set.next}`);
-  return set;
+  let first: { previous: string; next: string } | null = null;
+  for (const [index, line] of config.routeros.wanLines.entries()) {
+    const set = await setFairShareLimit(FAIR_SHARE_OPEN_MBPS, fairShareQueueName(line, index));
+    first ??= set;
+    if (set && set.previous !== String(FAIR_SHARE_OPEN_MBPS * 1_000_000)) console.warn(`Fair share watchdog: no line measurement for 70 min, queue ${fairShareQueueName(line, index)} opened ${set.previous} -> ${set.next}`);
+  }
+  return first;
 }
 
 // Pure: the download capacity to judge "how busy" against -- the line as
@@ -322,34 +400,53 @@ export function guardDecision(
   return { limit: null, reason: "steady" };
 }
 
-const guardState: GuardState = { baselineMs: null, recentPings: [], highPingRun: 0 };
+// One guard per internet line: its own ping baseline, ISP ceiling and hold.
+const guardStates = new Map<string, GuardState>();
+function guardStateFor(iface: string): GuardState {
+  let state = guardStates.get(iface);
+  if (!state) {
+    state = { baselineMs: null, recentPings: [], highPingRun: 0 };
+    guardStates.set(iface, state);
+  }
+  return state;
+}
 
 export async function runFairShareGuard(prisma: PrismaClient) {
   if (!config.routeros.fairShare) return null;
-  const sample = await sampleFairShare();
-  if (!sample || sample.pingMs === null) return null;
-  // Baseline = the quietest ping in the last ~30 minutes of looks.
-  guardState.recentPings = [...guardState.recentPings, sample.pingMs].slice(-60);
-  guardState.baselineMs = Math.min(...guardState.recentPings);
-  guardState.highPingRun = sample.pingMs >= guardState.baselineMs + 20 ? guardState.highPingRun + 1 : 0;
-  const latest = await prisma.wifiIspProbe.findFirst({ where: { totalMbps: { not: null } }, orderBy: { at: "desc" }, select: { totalMbps: true, lines: true } });
-  const links = ((latest?.lines as unknown as LineReading[]) ?? []).reduce((sum, line) => sum + (line.linkMbps ?? 0), 0);
-  const bounds = {
-    maxMbps: links > 0 ? links : FAIR_SHARE_OPEN_MBPS,
-    minMbps: Math.max(FAIR_SHARE_FLOOR_MBPS, Math.round((latest?.totalMbps ?? 0) * 0.5))
-  };
-  const decision = guardDecision(sample, guardState, bounds);
-  if (decision.limit === null || decision.limit === sample.limitMbps) {
-    recordGuardChange(guardState, sample.limitMbps, null);
-    return { sample, decision };
+  const wanLines = config.routeros.wanLines;
+  const single = wanLines.length === 1;
+  const latest = await prisma.wifiIspProbe.findFirst({ where: { totalMbps: { not: null } }, orderBy: { at: "desc" }, select: { probeMbps: true, totalMbps: true, lines: true } });
+  const results: Array<{ line: string; sample: FairShareSample; decision: { limit: number | null; reason: string } }> = [];
+  for (const [index, line] of wanLines.entries()) {
+    const queue = fairShareQueueName(line, index);
+    const state = guardStateFor(line.iface);
+    // A routed line pings out through its own ISP; one plain line, as before.
+    const sample = await sampleFairShare(line.table ? line : undefined, queue);
+    if (!sample || sample.pingMs === null) continue;
+    // Baseline = the quietest ping in the last ~30 minutes of looks.
+    state.recentPings = [...state.recentPings, sample.pingMs].slice(-60);
+    state.baselineMs = Math.min(...state.recentPings);
+    state.highPingRun = sample.pingMs >= state.baselineMs + 20 ? state.highPingRun + 1 : 0;
+    const reading = latest ? lineReadingFor(latest, line.iface, index, single) : null;
+    const bounds = {
+      maxMbps: reading?.linkMbps ? reading.linkMbps : FAIR_SHARE_OPEN_MBPS,
+      minMbps: Math.max(FAIR_SHARE_FLOOR_MBPS, Math.round((reading?.totalMbps ?? 0) * 0.5))
+    };
+    const decision = guardDecision(sample, state, bounds);
+    results.push({ line: line.label, sample, decision });
+    if (decision.limit === null || decision.limit === sample.limitMbps) {
+      recordGuardChange(state, sample.limitMbps, null);
+      continue;
+    }
+    const set = await setFairShareLimit(decision.limit, queue);
+    if (set && decision.limit < sample.limitMbps && /ISP full/.test(decision.reason)) {
+      state.ispCeilingMbps = Math.round(sample.rateMbps);
+      state.ispCeilingAt = Date.now();
+    }
+    recordGuardChange(state, sample.limitMbps, set ? decision.limit : null);
+    const wait = decision.limit < sample.limitMbps ? `; next raise in ${Math.round(guardRaiseHoldMs(state) / 60000)} min` : "";
+    const tag = single ? "" : ` (${line.label})`;
+    if (set) console.log(`Fair share guard${tag}: ${decision.reason}: ${sample.limitMbps}M -> ${set.next} (passing ${sample.rateMbps.toFixed(1)} Mbps)${wait}`);
   }
-  const set = await setFairShareLimit(decision.limit);
-  if (set && decision.limit < sample.limitMbps && /ISP full/.test(decision.reason)) {
-    guardState.ispCeilingMbps = Math.round(sample.rateMbps);
-    guardState.ispCeilingAt = Date.now();
-  }
-  recordGuardChange(guardState, sample.limitMbps, set ? decision.limit : null);
-  const wait = decision.limit < sample.limitMbps ? `; next raise in ${Math.round(guardRaiseHoldMs(guardState) / 60000)} min` : "";
-  if (set) console.log(`Fair share guard: ${decision.reason}: ${sample.limitMbps}M -> ${set.next} (passing ${sample.rateMbps.toFixed(1)} Mbps)${wait}`);
-  return { sample, decision };
+  return results;
 }

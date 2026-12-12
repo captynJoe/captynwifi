@@ -10,7 +10,8 @@
 #   a modem answers even when its internet is down).
 # - The router's own traffic (WireGuard to the server, i.e. RADIUS sign-ins,
 #   and the ISP probes) uses ISP1, falling back to ISP2.
-# - The fair-share queue covers both lines (docs/fair-share.rsc).
+# - Each line has its own fair-share queue, probe and guard (step 6), so one
+#   ISP's evening cap never slows the other line's customers.
 #
 # Before running: replace ISP2_GW with ISP2's modem LAN address (e.g.
 # 192.168.1.1) and ISP2_NET with its subnet (e.g. 192.168.1.0/24). If ISP2's
@@ -61,15 +62,36 @@ add chain=prerouting in-interface-list=!WAN connection-mark=isp2-conn action=mar
 add chain=output connection-mark=isp1-conn action=mark-routing new-routing-mark=to-isp1 passthrough=yes comment="dual WAN: replies ISP1"
 add chain=output connection-mark=isp2-conn action=mark-routing new-routing-mark=to-isp2 passthrough=yes comment="dual WAN: replies ISP2"
 
-# --- 6. Fair share over BOTH lines ----------------------------------------
-/ip firewall mangle set [find comment="CAPTYN fair share: download"] in-interface="" in-interface-list=WAN
-/ip firewall mangle set [find comment="CAPTYN fair share: upload"] out-interface="" out-interface-list=WAN
-# The server sets captyn-fair-down to 90% of ISP1 + ISP2 as probed.
+# --- 6. One fair queue per line ---------------------------------------
+# Customers stick to a line (step 5), so each line is shared under its own
+# ISP's speed: Mymanga capping at 20 Mbps in the evening doesn't slow ISP2's
+# customers, and each line's guard pings out through that line (from its
+# own address) to see its own ISP fill up. ISP1 keeps captyn-fair-down.
+/ip firewall mangle set [find comment="CAPTYN fair share: download"] comment="CAPTYN fair share: download ISP1"
+/ip firewall mangle set [find comment="CAPTYN fair share: upload"] comment="CAPTYN fair share: upload ISP1"
+/ip firewall mangle add chain=forward in-interface=ether3 action=mark-packet new-packet-mark=captyn-down-ether3 passthrough=no comment="CAPTYN fair share: download ISP2"
+/ip firewall mangle add chain=forward out-interface=ether3 action=mark-packet new-packet-mark=captyn-up-ether3 passthrough=no comment="CAPTYN fair share: upload ISP2"
+/queue tree add name=captyn-fair-down-ether3 parent=global packet-mark=captyn-down-ether3 queue=captyn-pcq-down max-limit=1000M comment="CAPTYN fair share ISP2: limit set by its probe and guard"
+/queue tree add name=captyn-fair-up-ether3 parent=global packet-mark=captyn-up-ether3 queue=captyn-pcq-up max-limit=30M comment="CAPTYN fair share ISP2: upload"
+# The watchdog opens BOTH lines' queues if the WiFi server stops answering.
+/tool netwatch set [find host=10.8.0.6] down-script="/queue tree set [find name~\"captyn-fair-down\"] max-limit=1000M; :log warning \"CAPTYN fair share: WiFi server unreachable, queues opened\""
+
+# --- 7. Tell the WiFi server about both lines (captyn-wifi/.env) ----------
+# Port | routing table | name, in this order (the first is ISP1):
+#   CAPTYN_WIFI_WAN_LINES=ether1|to-isp1|Mymanga,ether3|to-isp2|ISP2
+# then restart the RADIUS worker (it runs the probes and guards):
+#   docker compose restart radius_worker
+# Each probe now logs "Dual WAN: for these speeds, new customers split
+# Mymanga 1/3, ISP2 2/3". If that differs from step 5's split for a few
+# days, change the PCC rules at a quiet hour (e.g. src-address:3/0 on ISP1,
+# 3/1 + 3/2 on ISP2): changing them moves existing customers to the other
+# line, so never during busy hours.
 
 # --- check ---------------------------------------------------------------
 # /ip route print where comment~"ISP"            (active = A flag)
 # /ip firewall mangle print stats where comment~"dual WAN"
 # /interface monitor-traffic ether1,ether3 once   (both should carry traffic)
+# /queue tree print stats where name~"captyn-fair"  (each line's queue moves with its traffic)
 # Unplug ISP1's cable: within ~30 s everyone should be on ISP2, sign-ins work.
 
 # --- roll back -----------------------------------------------------------
@@ -80,5 +102,8 @@ add chain=output connection-mark=isp2-conn action=mark-routing new-routing-mark=
 # /ip firewall address-list remove [find list=captyn-local]
 # /ip dhcp-client remove [find interface=ether3]
 # /interface list member remove [find interface=ether3]
-# /ip firewall mangle set [find comment="CAPTYN fair share: download"] in-interface-list="" in-interface=ether1
-# /ip firewall mangle set [find comment="CAPTYN fair share: upload"] out-interface-list="" out-interface=ether1
+# /queue tree remove [find name~"captyn-fair-.*-ether3"]
+# /ip firewall mangle remove [find comment~"CAPTYN fair share: .* ISP2"]
+# /ip firewall mangle set [find comment="CAPTYN fair share: download ISP1"] comment="CAPTYN fair share: download"
+# /ip firewall mangle set [find comment="CAPTYN fair share: upload ISP1"] comment="CAPTYN fair share: upload"
+# and set CAPTYN_WIFI_WAN_LINES back to ether1||Mymanga
