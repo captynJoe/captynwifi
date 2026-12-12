@@ -523,11 +523,16 @@ function rewardIdentity() {
 async function loadRewards() {
   const identity = rewardIdentity();
   if (!identity.username && !identity.deviceMac) return;
-  const params = new URLSearchParams();
-  if (identity.username) params.set("username", identity.username);
-  if (identity.deviceMac) params.set("deviceMac", identity.deviceMac);
+  const token = accountToken();
   try {
-    const response = await fetch(api(`/loyalty/me?${params.toString()}`));
+    // The server shows rank and spend only to the phone's owner: send the
+    // login (in the body, never the URL), the device's address and any
+    // My WiFi sign-in.
+    const response = await fetch(api("/loyalty/me"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(token ? { "x-captyn-wifi-account": token } : {}) },
+      body: JSON.stringify({ ...identity, deviceIp: state.hotspot?.ip || undefined })
+    });
     if (!response.ok) return;
     rewardsData = (await response.json())?.data || null;
     renderRewards();
@@ -1368,9 +1373,17 @@ async function rememberDeviceForEntitlement(username, password, { rejoin = false
 }
 // Saved before leaving for the router, so the page the router sends the
 // device back to (/wifi/, no hotspot params) opens on the connected screen.
+// Package status needs the package's login (in the body, never the URL).
+function fetchEntitlementStatus(username: string, password: string) {
+  return fetch(api("/entitlements/status"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password })
+  });
+}
 async function saveAccessBeforeLeaving(username: string, password: string) {
   try {
-    const response = await fetch(api(`/entitlements/${encodeURIComponent(username)}/status`));
+    const response = await fetchEntitlementStatus(username, password);
     const data = response.ok ? (await response.json())?.data : null;
     if (data?.expiresAt) saveRememberedAccess({ username, password, expiresAt: data.expiresAt, startsAt: data.startsAt, deviceLimit: data.deviceLimit });
   } catch (_error) {}
@@ -1547,7 +1560,7 @@ async function attemptAutoConnect(username, password, statusEl, formEl, { freshG
     let startsAt: string | undefined;
     try {
       const [statusResponse, , devicesResponse] = await Promise.all([
-        fetch(api(`/entitlements/${encodeURIComponent(username)}/status`)),
+        fetchEntitlementStatus(username, password),
         rememberDeviceForEntitlement(username, password, { rejoin }),
         fetch(api("/entitlements/devices/list"), {
           method: "POST",
@@ -2673,7 +2686,8 @@ async function explainEndedPackage() {
   const remembered = loadRememberedAccess();
   if (!remembered?.username) return;
   try {
-    const response = await fetch(api(`/entitlements/${encodeURIComponent(remembered.username)}/status`));
+    if (!remembered.password) return;
+    const response = await fetchEntitlementStatus(remembered.username, remembered.password);
     const data = response.ok ? (await response.json())?.data : null;
     if (!data?.expiresAt || new Date(data.expiresAt).getTime() > Date.now()) return;
     const end = new Date(data.expiresAt);
@@ -2789,7 +2803,7 @@ voucherLoginForm?.addEventListener("submit", async (event) => {
 
   setConnectState(voucherLoginStatus, voucherLoginForm, "connecting", "Checking your voucher and activating WiFi...");
   try {
-    const response = await fetch(api(`/entitlements/${encodeURIComponent(code)}/status`));
+    const response = await fetchEntitlementStatus(code, code);
     const payload = await response.json().catch(() => ({}));
     if (!response.ok || payload?.data?.status !== "active") {
       throw new Error(payload.error || "That voucher is expired or was not found.");

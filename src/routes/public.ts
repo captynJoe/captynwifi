@@ -1651,24 +1651,47 @@ publicRouter.post("/payments/lookup-by-receipt", publicReceiptLookupLimit, async
   }
 });
 
-publicRouter.get("/entitlements/:username/status", async (req, res, next) => {
+async function entitlementStatusView(entitlement: NonNullable<Awaited<ReturnType<typeof findCurrentEntitlementForUsername>>>) {
+  const deviceCount = await prisma.wifiEntitlementDevice.count({ where: { entitlementId: entitlement.id } });
+  const plan = await prisma.wifiPlan.findUnique({ where: { id: entitlement.planId }, select: { name: true } });
+  return toJsonSafe({
+    planName: plan?.name ?? null,
+    status: entitlement.status,
+    startsAt: entitlement.startsAt,
+    expiresAt: entitlement.expiresAt,
+    deviceLimit: entitlement.deviceLimit,
+    deviceCount
+  });
+}
+
+// Older packages' usernames are phone numbers, so a status looked up by
+// username alone told anyone whether a number has WiFi and until when.
+const PHONE_LIKE_USERNAME = /^\+?\d{9,13}$/;
+
+// Kept for portals cached before POST /entitlements/status; never for a
+// phone-number username.
+publicRouter.get("/entitlements/:username/status", publicDeviceLookupLimit, async (req, res, next) => {
   try {
     const username = req.params.username.trim();
     if (!username) return res.status(400).json({ error: "Username required" });
+    if (PHONE_LIKE_USERNAME.test(username)) return res.status(404).json({ error: "Not found" });
     const entitlement = await findCurrentEntitlementForUsername(username);
     if (!entitlement) return res.status(404).json({ error: "Not found" });
-    const deviceCount = await prisma.wifiEntitlementDevice.count({ where: { entitlementId: entitlement.id } });
-    const plan = await prisma.wifiPlan.findUnique({ where: { id: entitlement.planId }, select: { name: true } });
-    return res.json({
-      data: toJsonSafe({
-        planName: plan?.name ?? null,
-        status: entitlement.status,
-        startsAt: entitlement.startsAt,
-        expiresAt: entitlement.expiresAt,
-        deviceLimit: entitlement.deviceLimit,
-        deviceCount
-      })
-    });
+    return res.json({ data: await entitlementStatusView(entitlement) });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+const entitlementStatusSchema = z.object({ username: z.string().trim().min(1).max(80), password: z.string().min(1).max(200) });
+
+publicRouter.post("/entitlements/status", publicDeviceLookupLimit, async (req, res, next) => {
+  try {
+    const parsed = entitlementStatusSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return res.status(400).json({ error: "Username and password required" });
+    const entitlement = await findCurrentEntitlementForUsername(parsed.data.username);
+    if (!entitlement || entitlement.cleartextSecret !== parsed.data.password) return res.status(404).json({ error: "Not found" });
+    return res.json({ data: await entitlementStatusView(entitlement) });
   } catch (error) {
     return next(error);
   }
@@ -2411,10 +2434,46 @@ async function loyaltyPhone(usernameRaw: unknown, deviceMacRaw: unknown): Promis
   return last?.customerPhone ?? null;
 }
 
-publicRouter.get("/loyalty/me", publicDeviceLookupLimit, async (req, res, next) => {
+// A customer's rank and monthly spend are theirs: the caller proves the phone
+// with a My WiFi sign-in, the package's login, or a device the router sees at
+// that address. (A username or MAC alone used to be enough -- older packages'
+// usernames are phone numbers, so anyone could look up anyone's spending.)
+const loyaltyIdentitySchema = z.object({
+  username: z.string().trim().max(80).optional().nullable(),
+  password: z.string().max(200).optional().nullable(),
+  deviceMac: z.string().trim().max(40).optional().nullable(),
+  deviceIp: z.string().trim().max(60).optional().nullable()
+});
+
+async function provenLoyaltyPhone(body: z.infer<typeof loyaltyIdentitySchema>, accountHeader?: string) {
+  const account = await accountFromToken(prisma, accountHeader);
+  if (account?.phone) return account.phone;
+  if (body.username && body.password) {
+    const owner = await prisma.wifiEntitlement.findFirst({
+      where: { username: body.username },
+      orderBy: { createdAt: "desc" },
+      select: { customerPhone: true, cleartextSecret: true }
+    });
+    if (owner && owner.cleartextSecret === body.password) return owner.customerPhone;
+  }
+  return provenDevicePhone(body.deviceMac, body.deviceIp);
+}
+
+// Portals from before the POST only learn whether rewards are on.
+publicRouter.get("/loyalty/me", publicDeviceLookupLimit, async (_req, res, next) => {
+  try {
+    const { setting } = await monthStandings(prisma, new Date());
+    return res.json({ data: { enabled: setting.enabled, known: false } });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+publicRouter.post("/loyalty/me", publicDeviceLookupLimit, async (req, res, next) => {
   try {
     const now = new Date();
-    const phone = await loyaltyPhone(req.query.username, req.query.deviceMac);
+    const identity = loyaltyIdentitySchema.safeParse(req.body ?? {});
+    const phone = identity.success ? await provenLoyaltyPhone(identity.data, req.header("x-captyn-wifi-account") || undefined) : null;
     const { setting, month, ranked } = await monthStandings(prisma, now);
     if (!setting.enabled || !phone) return res.json({ data: { enabled: setting.enabled, known: Boolean(phone) } });
     const tiers = setting.tierList;

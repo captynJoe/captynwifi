@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { Request, Response, NextFunction } from "express";
 import { config } from "./config.js";
 import { verifyActiveAdminSessionToken, type WifiAdminSession } from "./adminCredentialAuth.js";
@@ -10,9 +11,16 @@ declare global {
   }
 }
 
+// Compared as fixed-length digests in constant time, so response timing
+// can't reveal how much of a guessed token was right.
+function tokensMatch(given: string, expected: string) {
+  const digest = (value: string) => createHash("sha256").update(value).digest();
+  return expected.length > 0 && timingSafeEqual(digest(given), digest(expected));
+}
+
 function requireToken(req: Request, res: Response, next: NextFunction, headerName: string, expectedToken: string, error: string) {
   const token = req.header(headerName);
-  if (!token || token !== expectedToken) {
+  if (!token || !tokensMatch(token, expectedToken)) {
     return res.status(401).json({ error });
   }
   return next();
