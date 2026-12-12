@@ -51,6 +51,15 @@ test("the limit rises at once but only falls after two low tests in a row", asyn
   assert.equal(decideFairShareLimit(59, 20, null), 59, "one low reading is held");
   assert.equal(decideFairShareLimit(59, 20, 59), 59, "previous test disagreed: held");
   assert.equal(decideFairShareLimit(59, 20, 22), 22, "two low readings: lowers, to the higher of the two");
+  assert.equal(decideFairShareLimit(85, 54, 54, true), 85, "the test ran at full speed: the line had room, so no lowering");
+  assert.equal(decideFairShareLimit(54, 85, null, true), 85, "rising is unaffected");
+  const { testHadRoom } = await import("../src/services/ispProbe.js");
+  assert.equal(testHadRoom(34.9, 35.6), true, "a normal-speed test");
+  assert.equal(testHadRoom(2.3, 35.6), false, "a test slowed by a full line (11 Dec evening cap)");
+  assert.equal(testHadRoom(30, null), false, "no history: can't tell");
+  const { usualTestMbps } = await import("../src/services/ispProbe.js");
+  assert.equal(usualTestMbps([34.9, 63.2, 34.7, 35.1, 2.3, 7.1, 35.6, 34.8]), 35.6, "one fast outlier doesn't set the bar");
+  assert.equal(usualTestMbps([35, 34]), null, "too few readings");
   assert.equal(decideFairShareLimit(null, 30, null), 30);
 });
 

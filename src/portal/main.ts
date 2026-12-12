@@ -2620,7 +2620,8 @@ type HotspotRefusal = { message: string; action: "buy" | "code" | "none" };
 function hotspotRefusal(raw: string): HotspotRefusal {
   // The server already said which package ended and when.
   if (/^Your .+ ended at /.test(raw)) return { message: raw, action: "buy" };
-  if (/already logged in|simultaneous/i.test(raw)) return { message: "This package is in use on its other devices. Sign one out there, or add this device.", action: "none" };
+  // A phone whose private Wi-Fi address changed looks like a second device.
+  if (/already logged in|simultaneous/i.test(raw)) return { message: "This package is in use on another device. Same phone? Sign the old one out in My WiFi, or add this device.", action: "none" };
   if (/signed out of the package/i.test(raw)) return { message: "This device was signed out of the package. Enter the device code to use it here.", action: "code" };
   if (/device limit/i.test(raw)) return { message: "This package has reached its device limit. Use a device it's been on before, or choose a package.", action: "buy" };
   if (/expired|paused|invalid username or password|invalid user/i.test(raw)) return { message: "This package isn't active right now. Choose a package to get back online.", action: "buy" };

@@ -17,8 +17,14 @@ export function fairShareLimitMbps(lineMbps: number) {
 // doesn't engage); too low throttles everyone for half an hour. So: rise at
 // once, but only lower when two tests in a row say so -- and then to the
 // higher of the two. One unlucky reading can't hold the network down.
-export function decideFairShareLimit(previousMbps: number | null, candidateMbps: number, lastCandidateMbps: number | null): number {
+//
+// lineHadRoom: the router's own test download ran at its usual speed, so the
+// line wasn't full. Then "customers + test" only measured how busy it was,
+// not what it can carry (12 Dec 2026: read 60 on a line carrying 95), and a
+// low reading mustn't lower the limit. A full line slows the test itself.
+export function decideFairShareLimit(previousMbps: number | null, candidateMbps: number, lastCandidateMbps: number | null, lineHadRoom = false): number {
   if (previousMbps === null || candidateMbps >= previousMbps) return candidateMbps;
+  if (lineHadRoom) return previousMbps;
   if (lastCandidateMbps !== null && lastCandidateMbps < previousMbps) return Math.max(candidateMbps, lastCandidateMbps);
   return previousMbps;
 }
@@ -48,6 +54,20 @@ export function ispProbeDue(now: Date, last: Date | null) {
   const slot = Math.floor(minutes / every) * every;
   const slotStart = now.getTime() - (minutes - slot) * 60 * 1000 - eat.getUTCSeconds() * 1000 - eat.getUTCMilliseconds();
   return !last || last.getTime() < slotStart;
+}
+
+// Pure: what the router's test download usually reaches (75th percentile of
+// the week), so one odd fast reading doesn't make every normal test look slow.
+export function usualTestMbps(values: number[]): number | null {
+  const sorted = values.filter((value) => value > 0).sort((a, b) => a - b);
+  if (sorted.length < 5) return null;
+  return sorted[Math.floor(sorted.length * 0.75)];
+}
+
+// Pure: did the test download run at (near) its usual speed? Then the line
+// had room while it ran.
+export function testHadRoom(testMbps: number | null, bestTestMbps: number | null) {
+  return testMbps !== null && bestTestMbps !== null && bestTestMbps > 0 && testMbps >= bestTestMbps * 0.85;
 }
 
 export function mbps(bytes: number, seconds: number) {
@@ -87,10 +107,16 @@ export async function runIspProbe(prisma: PrismaClient, now = new Date(), { forc
     });
     if (config.routeros.fairShare && totalMbps !== null) {
       const recentPrevious = last?.totalMbps != null && now.getTime() - last.at.getTime() <= 45 * 60 * 1000 ? fairShareLimitMbps(last.totalMbps) : null;
-      const target = decideFairShareLimit(limitBefore, fairShareLimitMbps(totalMbps), recentPrevious);
+      const week = await prisma.wifiIspProbe.findMany({
+        where: { at: { gte: new Date(now.getTime() - 7 * 86400 * 1000) }, probeMbps: { not: null } },
+        select: { probeMbps: true }
+      });
+      const roomy = testHadRoom(probeMbps, usualTestMbps(week.map((row) => row.probeMbps ?? 0)));
+      const target = decideFairShareLimit(limitBefore, fairShareLimitMbps(totalMbps), recentPrevious, roomy);
       const set = await setFairShareLimit(target);
       if (set) {
-        console.log(`Fair share: line ${totalMbps} Mbps, queue ${limitBefore ?? "?"}M -> ${set.next}${target === limitBefore && fairShareLimitMbps(totalMbps) < target ? " (held: lowers need two tests in a row)" : ""}`);
+        const held = target === limitBefore && fairShareLimitMbps(totalMbps) < target;
+        console.log(`Fair share: line ${totalMbps} Mbps, queue ${limitBefore ?? "?"}M -> ${set.next}${held ? (roomy ? " (held: the test ran at full speed, so the line had room)" : " (held: lowers need two tests in a row)") : ""}`);
       } else console.warn("Fair share: queue captyn-fair-down not found or router unavailable");
     }
     return probe;

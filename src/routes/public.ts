@@ -2323,7 +2323,8 @@ publicRouter.post("/promo/claim", publicPromoClaimLimit, async (req, res, next) 
           console.warn("Promo housing check failed:", error instanceof Error ? error.message : error);
         }
       }
-      const gate = promoGateResult(config.housing.promoBuildingName, phone, standing, unavailable);
+      // Housing names the promo's building; the configured name covers older Housing builds.
+      const gate = promoGateResult(standing?.buildingName || config.housing.promoBuildingName, phone, standing, unavailable);
       if (!gate.allowed) return res.status(gate.code === "housing_unavailable" ? 503 : 403).json({ error: gate.message, code: gate.code });
       // One device per house, the tenant's choice.
       if (deviceMac && phone && gate.houseNumber) {

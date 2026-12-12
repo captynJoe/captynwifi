@@ -9,7 +9,7 @@ import { config } from "../config.js";
 // never the stored ID or amounts.
 
 export type HousingStandingReason = "good_standing" | "rent_overdue" | "utilities_overdue" | "deposit_due" | "not_a_tenant" | "identity_mismatch";
-export type HousingStanding = { eligible: boolean; reason: HousingStandingReason; blockers?: HousingStandingReason[]; houseNumber?: string; tenancyId?: string };
+export type HousingStanding = { eligible: boolean; reason: HousingStandingReason; blockers?: HousingStandingReason[]; houseNumber?: string; tenancyId?: string; buildingName?: string };
 
 const PHONE_LOOKBACK_DAYS = 60;
 const CACHE_MS = 2 * 60 * 1000;

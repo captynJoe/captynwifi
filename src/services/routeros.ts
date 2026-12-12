@@ -66,6 +66,17 @@ function parseWords(words: string[]): RouterSentence {
   return { type, attrs };
 }
 
+// When the router's API stops answering (it hung for hours on 11-12 Dec
+// 2026), a customer's sign-in shouldn't wait out the connect timeout first:
+// for a minute after a failed connection, sign-ins go straight to the
+// router's own sign-in page. Any successful connection clears it.
+const API_DOWN_HOLD_MS = 60_000;
+let apiDownUntil = 0;
+
+export function routerApiRecentlyDown(now = Date.now()) {
+  return now < apiDownUntil;
+}
+
 class RouterOsApiClient {
   private socket: net.Socket | null = null;
   private buffer = Buffer.alloc(0);
@@ -73,6 +84,16 @@ class RouterOsApiClient {
   private current: string[] = [];
 
   async connect() {
+    try {
+      await this.open();
+      apiDownUntil = 0;
+    } catch (error) {
+      apiDownUntil = Date.now() + API_DOWN_HOLD_MS;
+      throw error;
+    }
+  }
+
+  private async open() {
     await new Promise<void>((resolve, reject) => {
       // The timer guards connecting only. It used to be cleared just on close,
       // so any conversation still running 5s after connecting had its socket
@@ -490,6 +511,10 @@ export type HotspotSignInResult = {
 export async function signInHotspotDevice(input: { username: string; password: string; deviceMac: string }): Promise<HotspotSignInResult> {
   const skippedReason = missingRouterConfig();
   if (skippedReason) return { signedIn: false, alreadyOnline: false, identity: null, skippedReason };
+
+  if (routerApiRecentlyDown()) {
+    return { signedIn: false, alreadyOnline: false, identity: null, skippedReason: "Router API isn't answering; use the router's sign-in" };
+  }
 
   const mac = input.deviceMac.toUpperCase();
   const client = new RouterOsApiClient();
