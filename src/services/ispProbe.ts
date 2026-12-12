@@ -264,7 +264,11 @@ export function guardDecision(
   if (full && lineQuiet && limitMbps < bounds.maxMbps && !holdingAfterLower) {
     return { limit: Math.min(bounds.maxMbps, Math.max(limitMbps + 5, Math.round(limitMbps * 1.2))), reason: `queue full, line ping ${pingMs.toFixed(0)} ms (baseline ${state.baselineMs.toFixed(0)}): raise` };
   }
-  if (lineBusy && rateMbps >= limitMbps * 0.8 && state.highPingRun >= 3) {
+  // An open queue (a failed probe opens it) never sees "80% of the limit",
+  // so on 12 Dec evening the ISP capped the line at 20 Mbps while the queue
+  // sat at 1000M: the ISP queued everyone and nothing was shared fairly.
+  const queueOpen = limitMbps >= bounds.maxMbps;
+  if (lineBusy && (rateMbps >= limitMbps * 0.8 || queueOpen) && state.highPingRun >= 3) {
     const target = Math.max(bounds.minMbps, Math.round(rateMbps * 0.9));
     if (target < limitMbps) return { limit: target, reason: `line ping ${pingMs.toFixed(0)} ms (baseline ${state.baselineMs.toFixed(0)}): ISP full, settle under it` };
   }

@@ -124,6 +124,15 @@ test("fair queue guard: settles under a full ISP line only after three high-ping
   assert.equal(guardDecision({ ...capped, rateMbps: 10, limitMbps: 12 }, { baselineMs: 2, recentPings: [], highPingRun: 3 }, bounds).limit, null, "never below the floor");
 });
 
+test("fair queue guard: an open queue settles under a capped ISP line too", async () => {
+  const { guardDecision } = await import("../src/services/ispProbe.js");
+  const bounds = { maxMbps: 100, minMbps: 15 };
+  // 12 Dec, 22:04: a failed probe left the queue at 1000M; ISP capped at 20, ping 21 ms.
+  const open = { limitMbps: 1000, rateMbps: 20, queuedBytes: 0, pingMs: 22 };
+  assert.equal(guardDecision(open, { baselineMs: 2, recentPings: [], highPingRun: 3 }, bounds).limit, 18);
+  assert.equal(guardDecision(open, { baselineMs: 2, recentPings: [], highPingRun: 1 }, bounds).limit, null, "not before three high looks");
+});
+
 test("fair queue guard: after settling under a full line it waits 10 minutes before raising", async () => {
   const { guardDecision } = await import("../src/services/ispProbe.js");
   const full = { limitMbps: 22, rateMbps: 22, queuedBytes: 5000, pingMs: 2 };
