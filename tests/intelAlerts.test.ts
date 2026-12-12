@@ -77,7 +77,8 @@ test("'how busy' is judged against the measured line, not a fixed 80 Mbps", asyn
   const { lineCapacityMbps } = await import("../src/services/ispProbe.js");
   const now = new Date("2026-11-27T19:00:00Z");
   assert.equal(lineCapacityMbps({ at: new Date("2026-11-27T18:40:00Z"), totalMbps: 22 }, 80, now), 22);
-  assert.equal(lineCapacityMbps({ at: new Date("2026-11-27T17:00:00Z"), totalMbps: 22 }, 80, now), 80, "stale reading: fall back");
+  assert.equal(lineCapacityMbps({ at: new Date("2026-11-27T17:00:00Z"), totalMbps: 22 }, 80, now), 22, "two hours old: still this evening's line");
+  assert.equal(lineCapacityMbps({ at: new Date("2026-11-27T15:30:00Z"), totalMbps: 22 }, 80, now), 80, "older than 3 hours: fall back");
   assert.equal(lineCapacityMbps(null, 80, now), 80);
 });
 
@@ -160,4 +161,30 @@ test("fair queue guard: each raise the ISP undoes doubles the wait, up to an hou
   now += 6 * min;
   recordGuardChange(state, 23, null, now);
   assert.equal(guardRaiseHoldMs(state), 10 * min, "line recovered: back to 10 minutes");
+});
+
+test("fair queue guard: under a known ISP ceiling it goes straight back up to just under it, then tests above it sparingly", async () => {
+  const { guardDecision, recordGuardChange } = await import("../src/services/ispProbe.js");
+  const bounds = { maxMbps: 100, minMbps: 15 };
+  const t0 = Date.parse("2026-12-12T19:00:00Z");
+  // The guard just settled at 18 under an ISP holding 20 Mbps.
+  const state = { baselineMs: 2, recentPings: [2], highPingRun: 0, ispCeilingMbps: 20, ispCeilingAt: t0, lastLowerAt: t0 };
+  const fullQuiet = { limitMbps: 18, rateMbps: 18, queuedBytes: 5000, pingMs: 3 };
+  // Straight up to 19 (95% of 20), even inside the hold: it can't fill the ISP.
+  assert.equal(guardDecision(fullQuiet, state, bounds, t0 + 60_000).limit, 19);
+  recordGuardChange(state, 18, 19, t0 + 60_000);
+  // At 19, going above 20 is a test of whether the cap lifted: it waits for the hold.
+  const at19 = { ...fullQuiet, limitMbps: 19, rateMbps: 19 };
+  assert.equal(guardDecision(at19, state, bounds, t0 + 2 * 60_000).limit, null, "held: no lag spike every minute");
+  assert.equal(guardDecision(at19, state, bounds, t0 + 11 * 60_000).limit, 24, "after the hold: one test above the ceiling");
+});
+
+test("fair queue guard: a raise above the ceiling that holds means the cap has lifted", async () => {
+  const { recordGuardChange, recentIspCeiling } = await import("../src/services/ispProbe.js");
+  const t0 = Date.parse("2026-12-12T21:00:00Z");
+  const state = { baselineMs: 2, recentPings: [2], highPingRun: 0, ispCeilingMbps: 20, ispCeilingAt: t0 };
+  recordGuardChange(state, 19, 24, t0 + 60_000);
+  assert.equal(recentIspCeiling(state, t0 + 60_000), 20, "just raised above it: not proven yet");
+  recordGuardChange(state, 24, null, t0 + 7 * 60_000);
+  assert.equal(recentIspCeiling(state, t0 + 7 * 60_000), null, "held five minutes: the ISP has room, ceiling forgotten");
 });

@@ -1,6 +1,6 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { config } from "../config.js";
-import { probeLines, sampleFairShare, setFairShareLimit, type FairShareSample, type LineReading } from "./routeros.js";
+import { getFairShareLimit, probeLines, sampleFairShare, setFairShareLimit, type FairShareSample, type LineReading } from "./routeros.js";
 
 // Pure: the fair queue's ceiling for a measured line speed. 90% keeps the
 // queue at the router (not the ISP), so the router decides who gets what.
@@ -87,7 +87,13 @@ export async function runIspProbe(prisma: PrismaClient, now = new Date(), { forc
     // current limit, so the limit chased itself downward (27 Nov: held at
     // 20-26 Mbps on a line giving 65). Open it for the test, let customers'
     // traffic grow into the room, then measure.
-    if (config.routeros.fairShare) {
+    // While the ISP is known to be capped, opening the queue only lets
+    // everyone pile into the ISP's queue for the test; measure as it is.
+    const capped = recentIspCeiling(guardState, now.getTime()) !== null;
+    if (config.routeros.fairShare && capped) {
+      const current = Number(await getFairShareLimit());
+      limitBefore = Number.isFinite(current) && current > 0 ? Math.round(current / 1_000_000) : null;
+    } else if (config.routeros.fairShare) {
       const opened = await setFairShareLimit(FAIR_SHARE_OPEN_MBPS);
       const before = Number(opened?.previous);
       limitBefore = Number.isFinite(before) && before > 0 ? Math.round(before / 1_000_000) : null;
@@ -105,7 +111,9 @@ export async function runIspProbe(prisma: PrismaClient, now = new Date(), { forc
     const probe = await prisma.wifiIspProbe.create({
       data: { probeMbps, customerMbps, totalMbps, lines: lines as unknown as object }
     });
-    if (config.routeros.fairShare && totalMbps !== null) {
+    if (config.routeros.fairShare && totalMbps !== null && capped) {
+      console.log(`Fair share: line ${totalMbps} Mbps during a known ISP cap; the guard keeps the limit under it`);
+    } else if (config.routeros.fairShare && totalMbps !== null) {
       const recentPrevious = last?.totalMbps != null && now.getTime() - last.at.getTime() <= 45 * 60 * 1000 ? fairShareLimitMbps(last.totalMbps) : null;
       const week = await prisma.wifiIspProbe.findMany({
         where: { at: { gte: new Date(now.getTime() - 7 * 86400 * 1000) }, probeMbps: { not: null } },
@@ -122,8 +130,11 @@ export async function runIspProbe(prisma: PrismaClient, now = new Date(), { forc
     return probe;
   } catch (error) {
     // Can't measure the line: open the fair queue rather than keep a stale,
-    // possibly low limit. When unsure, never throttle.
-    if (config.routeros.fairShare) {
+    // possibly low limit. When unsure, never throttle -- but a line the guard
+    // has just seen capped by the ISP isn't "unsure": keep sharing it fairly.
+    if (config.routeros.fairShare && recentIspCeiling(guardState, now.getTime()) !== null) {
+      console.warn("Fair share: probe failed during a known ISP cap; queue kept as it is");
+    } else if (config.routeros.fairShare) {
       const set = await setFairShareLimit(FAIR_SHARE_OPEN_MBPS);
       if (set) console.warn(`Fair share: probe failed, queue opened ${set.previous} -> ${set.next}`);
     }
@@ -152,8 +163,10 @@ export async function fairShareWatchdog(prisma: PrismaClient, now = new Date()) 
 // measured in the last 45 minutes, else the configured figure. The fixed
 // 80 Mbps read a full ~22 Mbps evening line as "quiet", so the dynamic plan
 // menu got cheaper and faster exactly when the line was full.
+// Up to 3 hours old when tests keep failing (on a capped evening line they
+// time out): a reading from earlier tonight beats a fixed daytime figure.
 export function lineCapacityMbps(latest: { at: Date; totalMbps: number | null } | null, fallbackMbps: number, now = new Date()) {
-  if (latest?.totalMbps && now.getTime() - latest.at.getTime() <= 45 * 60 * 1000) return latest.totalMbps;
+  if (latest?.totalMbps && now.getTime() - latest.at.getTime() <= 3 * 60 * 60 * 1000) return latest.totalMbps;
   return fallbackMbps;
 }
 
@@ -218,7 +231,21 @@ export type GuardState = {
   lastRaiseAt?: number;
   // Raises the ISP undid (lowered again soon after): each one doubles the wait.
   failedRaises?: number;
+  // What was flowing when the ISP line last filled (ping high), and when.
+  // Raising back up to just under it is safe at once; only going ABOVE it
+  // (to find out whether the cap has lifted) waits out the hold.
+  ispCeilingMbps?: number;
+  ispCeilingAt?: number;
+  lastProbeAboveAt?: number;
 };
+
+// How long a seen ISP ceiling is trusted. Evening caps last hours.
+const ISP_CEILING_TRUST_MS = 3 * 60 * 60 * 1000;
+
+export function recentIspCeiling(state: GuardState, now = Date.now()): number | null {
+  if (!state.ispCeilingMbps || !state.ispCeilingAt) return null;
+  return now - state.ispCeilingAt <= ISP_CEILING_TRUST_MS ? state.ispCeilingMbps : null;
+}
 // After settling under a full ISP line, wait before raising again, so the
 // guard doesn't cycle raise -> ISP fills -> lower every couple of minutes.
 // Each test that fills the ISP is a ~90 s lag spike for everyone, so on a
@@ -237,6 +264,8 @@ export function guardRaiseHoldMs(state: GuardState) {
 export function recordGuardChange(state: GuardState, previous: number, next: number | null, now = Date.now()) {
   if (next !== null && next > previous) {
     state.lastRaiseAt = now;
+    const ceiling = recentIspCeiling(state, now);
+    if (ceiling !== null && next > ceiling) state.lastProbeAboveAt = now;
   } else if (next !== null && next < previous) {
     const undidRaise = state.lastRaiseAt !== undefined && now - state.lastRaiseAt < GUARD_RAISE_STUCK_MS;
     state.failedRaises = undidRaise ? (state.failedRaises ?? 0) + 1 : 0;
@@ -244,7 +273,13 @@ export function recordGuardChange(state: GuardState, previous: number, next: num
     state.lastRaiseAt = undefined;
   } else if (state.lastRaiseAt !== undefined && now - state.lastRaiseAt >= GUARD_RAISE_STUCK_MS) {
     // The last raise held: the ISP has room again, back to the short wait.
+    // If it went above the ISP's ceiling, the cap has lifted: forget it.
     state.failedRaises = 0;
+    if (state.lastProbeAboveAt !== undefined && state.lastProbeAboveAt >= state.lastRaiseAt) {
+      state.ispCeilingMbps = undefined;
+      state.ispCeilingAt = undefined;
+      state.lastProbeAboveAt = undefined;
+    }
     state.lastRaiseAt = undefined;
   }
 }
@@ -260,9 +295,21 @@ export function guardDecision(
   const full = rateMbps >= limitMbps * 0.95 && queuedBytes > 0;
   const lineQuiet = pingMs <= state.baselineMs + 8;
   const lineBusy = pingMs >= state.baselineMs + 20;
-  const holdingAfterLower = state.lastLowerAt !== undefined && now - state.lastLowerAt < guardRaiseHoldMs(state);
-  if (full && lineQuiet && limitMbps < bounds.maxMbps && !holdingAfterLower) {
-    return { limit: Math.min(bounds.maxMbps, Math.max(limitMbps + 5, Math.round(limitMbps * 1.2))), reason: `queue full, line ping ${pingMs.toFixed(0)} ms (baseline ${state.baselineMs.toFixed(0)}): raise` };
+  const ceiling = recentIspCeiling(state, now);
+  const lastTest = Math.max(state.lastLowerAt ?? 0, state.lastProbeAboveAt ?? 0);
+  const holding = lastTest > 0 && now - lastTest < guardRaiseHoldMs(state);
+  if (full && lineQuiet && limitMbps < bounds.maxMbps) {
+    // Under a known ISP ceiling: go straight to just under it, no wait --
+    // that never fills the ISP, so it costs nobody a lag spike.
+    const underCeiling = ceiling !== null ? Math.min(bounds.maxMbps, Math.round(ceiling * 0.95)) : null;
+    if (underCeiling !== null && limitMbps < underCeiling) {
+      return { limit: underCeiling, reason: `queue full, line ping ${pingMs.toFixed(0)} ms: up to just under the ISP's ${ceiling} Mbps` };
+    }
+    // Above it (or no ceiling known): a test of whether the cap has lifted,
+    // spaced out by the hold, which doubles each time the ISP says no.
+    if (!holding) {
+      return { limit: Math.min(bounds.maxMbps, Math.max(limitMbps + 5, Math.round(limitMbps * 1.2))), reason: `queue full, line ping ${pingMs.toFixed(0)} ms (baseline ${state.baselineMs.toFixed(0)}): raise` };
+    }
   }
   // An open queue (a failed probe opens it) never sees "80% of the limit",
   // so on 12 Dec evening the ISP capped the line at 20 Mbps while the queue
@@ -297,6 +344,10 @@ export async function runFairShareGuard(prisma: PrismaClient) {
     return { sample, decision };
   }
   const set = await setFairShareLimit(decision.limit);
+  if (set && decision.limit < sample.limitMbps && /ISP full/.test(decision.reason)) {
+    guardState.ispCeilingMbps = Math.round(sample.rateMbps);
+    guardState.ispCeilingAt = Date.now();
+  }
   recordGuardChange(guardState, sample.limitMbps, set ? decision.limit : null);
   const wait = decision.limit < sample.limitMbps ? `; next raise in ${Math.round(guardRaiseHoldMs(guardState) / 60000)} min` : "";
   if (set) console.log(`Fair share guard: ${decision.reason}: ${sample.limitMbps}M -> ${set.next} (passing ${sample.rateMbps.toFixed(1)} Mbps)${wait}`);
