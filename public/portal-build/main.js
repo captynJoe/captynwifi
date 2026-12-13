@@ -1494,7 +1494,12 @@ async function attemptAutoConnect(username, password, statusEl, formEl, { freshG
     // login page). Anything short of a yes falls back to the router page.
     let serverSignedIn = false;
     if (!alreadyOnline && state.hotspot?.mac) {
-        const server = await signInFromServer(username, password, state.hotspot.mac);
+        let server = await signInFromServer(username, password, state.hotspot.mac);
+        if (server.refused && hotspotRefusal(server.refused).action === "retry") {
+            // The router was still signing this device in: give it a moment.
+            await new Promise((resolve) => setTimeout(resolve, 3000));
+            server = await signInFromServer(username, password, state.hotspot.mac);
+        }
         serverSignedIn = server.ok;
         timing.mark(serverSignedIn ? "server_signed_in" : "server_sign_in_failed");
         if (server.refused) {
@@ -2682,7 +2687,7 @@ function hotspotRefusal(raw) {
         return { message: raw, action: "buy" };
     // A phone whose private Wi-Fi address changed looks like a second device.
     if (/already logged in|simultaneous/i.test(raw))
-        return { message: "This package is in use on another device. Same phone? Sign the old one out in My WiFi, or add this device.", action: "none" };
+        return { message: "This package is in use on another device. Same phone? Sign the old one out, or add this device.", action: "full" };
     if (/signed out of the package/i.test(raw))
         return { message: "This device was signed out of the package. Enter the device code to use it here.", action: "code" };
     if (/device limit/i.test(raw))
@@ -2690,7 +2695,7 @@ function hotspotRefusal(raw) {
     if (/expired|paused|invalid username or password|invalid user/i.test(raw))
         return { message: "This package isn't active right now. Choose a package to get back online.", action: "buy" };
     if (/already authorizing|retry later|not responding|timed out|timeout/i.test(raw))
-        return { message: "The WiFi router was busy. Try again in a few seconds.", action: "none" };
+        return { message: "The WiFi router was busy. Try again in a few seconds.", action: "retry" };
     return { message: raw, action: "none" };
 }
 function openDeviceCodeForm() {
@@ -2705,11 +2710,84 @@ function showHotspotRefusal(raw) {
     const refusal = hotspotRefusal(raw);
     const action = refusal.action === "buy" ? { label: "Choose a package", run: showPackages }
         : refusal.action === "code" ? { label: "Enter device code", run: openDeviceCodeForm }
-            : undefined;
+            : refusal.action === "retry" ? { label: "Try again", run: retryWithoutRouterError }
+                : undefined;
     showError(refusal.message, { scope: "router", action });
     if (refusal.action === "code")
         openDeviceCodeForm();
+    if (refusal.action === "full")
+        void explainFullPackage(refusal.message);
     return refusal;
+}
+// The router only said "busy": reopen the page without its error, so the
+// normal sign-in runs again (a refusal blocks automatic sign-in on purpose).
+function retryWithoutRouterError() {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("error");
+    window.location.assign(url.toString());
+}
+// "Busy" on arrival: one quiet retry for a device with a saved package,
+// at most once every 2 minutes, before telling the customer anything.
+const BUSY_RETRY_KEY = "captynWifiBusyRetryAt";
+function busyRetryAllowed() {
+    try {
+        const last = Number(sessionStorage.getItem(BUSY_RETRY_KEY) || 0);
+        if (Date.now() - last < 2 * 60 * 1000)
+            return false;
+        sessionStorage.setItem(BUSY_RETRY_KEY, String(Date.now()));
+        return true;
+    }
+    catch (_error) {
+        return false;
+    }
+}
+// A full package: say which package and how many devices it's on, and
+// offer the device list (sign one out, or add this device) right here.
+async function explainFullPackage(fallback) {
+    const access = state.currentEntitlement || loadRememberedAccess();
+    if (!access?.username || !access.password)
+        return;
+    try {
+        const response = await fetch(api("/entitlements/devices/list"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ username: access.username, password: access.password })
+        });
+        const data = response.ok ? (await response.json())?.data : null;
+        if (!data)
+            return;
+        const devices = data.devices || [];
+        const limit = Number(data.deviceLimit) || undefined;
+        const active = devices.filter((device) => !device.signedOut).length;
+        const message = limit
+            ? `Your ${limit}-device package is in use on ${active} device${active === 1 ? "" : "s"}. Sign one out, or add this device.`
+            : fallback;
+        showError(message, {
+            scope: "router",
+            action: {
+                label: "Manage devices",
+                run: () => {
+                    showConnectedPanel(access, { heading: "Package full", skipAutoConnect: true });
+                    const deviceCap = Number(data.deviceCap) || undefined;
+                    // Every device it allows already used: signing out frees nothing,
+                    // so the limit notice offers adding a device or a new package.
+                    if (deviceCap && devices.length >= deviceCap) {
+                        showDeviceLimitNotice(message, devices, limit, access.username, access.password, deviceCap);
+                    }
+                    else {
+                        // Only too many online at once: signing one out lets this one in.
+                        state.currentEntitlement = { ...(state.currentEntitlement || access), devices, deviceLimit: limit, deviceCap, connectCode: data.connectCode };
+                        hideDeviceLimitNotice();
+                        renderDeviceList(state.currentEntitlement);
+                    }
+                    accessDevices.scrollIntoView({ behavior: "smooth", block: "center" });
+                }
+            }
+        });
+    }
+    catch (_error) {
+        // The plain message above still says what to do.
+    }
 }
 // The router just turned this device away (the error param is only set on
 // a failed sign-in). Auto-signing in again would bounce straight back here
@@ -2735,8 +2813,16 @@ function noteAutoSignIn() {
     catch (_error) { }
 }
 if (state.hotspot?.error) {
-    showHotspotRefusal(decodeURIComponent(state.hotspot.error));
-    void explainEndedPackage();
+    const routerError = decodeURIComponent(state.hotspot.error);
+    if (hotspotRefusal(routerError).action === "retry" && loadRememberedAccess() && busyRetryAllowed()) {
+        // Usually a second tap while the router was still signing the first in.
+        showError("Connecting you...", { scope: "router" });
+        setTimeout(retryWithoutRouterError, 3000);
+    }
+    else {
+        showHotspotRefusal(routerError);
+        void explainEndedPackage();
+    }
 }
 // The router just refused this device. If the package saved on this device
 // has run out, say which one and when instead of the router's bare refusal.
